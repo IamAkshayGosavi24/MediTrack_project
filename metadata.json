@@ -1,0 +1,6 @@
+{
+  "name": "MediTrack",
+  "description": "One Identity. One History. Connected Healthcare. Multi-tenant digital medical history platform with MUHID identity, consent-enforced cross-hospital sharing, digital prescriptions, and audit governance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
