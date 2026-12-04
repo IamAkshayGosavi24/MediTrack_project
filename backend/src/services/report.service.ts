@@ -65,11 +65,11 @@ export class ReportService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  listForPatient(patientMuhid: string): MedicalReport[] {
-    return this.reportRepo.listByPatient(patientMuhid).map(toPublicReport);
+  async listForPatient(patientMuhid: string): Promise<MedicalReport[]> {
+    return (await this.reportRepo.listByPatient(patientMuhid)).map(toPublicReport);
   }
 
-  uploadPatientReport(
+  async uploadPatientReport(
     patientMuhid: string,
     actorUserId: string,
     input: {
@@ -81,7 +81,7 @@ export class ReportService {
       contentBase64?: unknown;
       rawBuffer?: Buffer;
     }
-  ): { report: MedicalReport; record: MedicalRecord } {
+  ): Promise<{ report: MedicalReport; record: MedicalRecord }> {
     if (typeof input.fileName !== 'string' || !input.fileName.trim()) {
       throw badRequest('fileName is required', [
         { field: 'fileName', message: 'fileName must be provided' },
@@ -184,17 +184,17 @@ export class ReportService {
       version: 1,
     };
 
-    return this.client.transaction(() => {
-      this.reportRepo.create(internalReport);
-      this.recordRepo.create(record);
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      await this.reportRepo.create(internalReport);
+      await this.recordRepo.create(record);
+      await this.auditRepo.append({
         event: 'ReportUploaded',
         actorTenant: `${patientMuhid} · Quarantine Vault (${reportId})`,
         outcome: 'Logged',
         actorUserId,
         patientMuhid,
       });
-      this.outboxRepo.enqueue('ReportUploaded', {
+      await this.outboxRepo.enqueue('ReportUploaded', {
         reportId,
         recordId,
         patientMuhid,
@@ -207,8 +207,8 @@ export class ReportService {
   /**
    * Called by the asynchronous outbox worker to scan and promote quarantined files.
    */
-  scanAndPromoteQuarantinedReport(reportId: string): void {
-    const report = this.reportRepo.findById(reportId);
+  async scanAndPromoteQuarantinedReport(reportId: string): Promise<void> {
+    const report = await this.reportRepo.findById(reportId);
     if (!report || !report.storageKey || !report.encryptionIv || !report.encryptionTag) return;
     if (report.verificationStatus !== 'Quarantine Scanning') return;
 
@@ -222,13 +222,13 @@ export class ReportService {
     const safe = validateMagicBytes(plaintext, ext);
     if (!safe) {
       this.storage.rejectQuarantine(report.storageKey);
-      this.client.transaction(() => {
-        this.reportRepo.updateScanOutcome(
+      await this.client.transaction(async () => {
+        await this.reportRepo.updateScanOutcome(
           report.id,
           'Quarantine Scanning',
           'Quarantine Rejected · Unsafe Signature'
         );
-        this.auditRepo.append({
+        await this.auditRepo.append({
           event: 'ReportQuarantineRejected',
           actorTenant: `${report.patientMuhid} · ${report.id}`,
           outcome: 'Blocked',
@@ -239,18 +239,18 @@ export class ReportService {
     }
 
     this.storage.promoteToClean(report.storageKey);
-    this.client.transaction(() => {
-      this.reportRepo.updateScanOutcome(
+    await this.client.transaction(async () => {
+      await this.reportRepo.updateScanOutcome(
         report.id,
         'Patient Uploaded',
         'Encrypted S3 · Clean'
       );
-      this.recordRepo.updateScanAndVerificationStatus(
+      await this.recordRepo.updateScanAndVerificationStatus(
         report.linkedRecordId,
         'Patient Uploaded',
         'Encrypted S3 · Clean'
       );
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'ReportVerified',
         actorTenant: `${report.patientMuhid} · S3 Quarantine Clean`,
         outcome: 'Allowed',
@@ -259,10 +259,10 @@ export class ReportService {
     });
   }
 
-  private assertActorCanAccessReport(
+  private async assertActorCanAccessReport(
     actor: AccessTokenPayload,
     report: MedicalReportInternal
-  ): void {
+  ): Promise<void> {
     if (actor.role === 'patient') {
       if (actor.muhid?.toUpperCase() !== report.patientMuhid.toUpperCase()) {
         throw forbidden('Cannot access another patient medical report');
@@ -272,13 +272,13 @@ export class ReportService {
 
     if (actor.role === 'doctor' && actor.tenantId) {
       const recordCategory = REPORT_CATEGORY_TO_RECORD_CATEGORY[report.category];
-      const grant = this.consentService.evaluateDoctorAccess(
+      const grant = await this.consentService.evaluateDoctorAccess(
         report.patientMuhid,
         actor.tenantId,
         { category: recordCategory, recordId: report.linkedRecordId }
       );
       if (!grant) {
-        this.auditRepo.append({
+        await this.auditRepo.append({
           event: 'ReportDownloadDeniedNoConsent',
           actorTenant: `${actor.tenantId} → ${report.patientMuhid} (${report.id})`,
           outcome: 'Blocked',
@@ -294,10 +294,10 @@ export class ReportService {
     throw forbidden('Role is not permitted to access medical reports');
   }
 
-  issueDownloadToken(actor: AccessTokenPayload, reportIdOrRecordId: string) {
-    const report = this.reportRepo.findByIdOrLinkedRecordId(reportIdOrRecordId);
+  async issueDownloadToken(actor: AccessTokenPayload, reportIdOrRecordId: string) {
+    const report = await this.reportRepo.findByIdOrLinkedRecordId(reportIdOrRecordId);
     if (!report) throw notFound('Medical report not found');
-    this.assertActorCanAccessReport(actor, report);
+    await this.assertActorCanAccessReport(actor, report);
 
     if (report.verificationStatus === 'Quarantine Scanning') {
       throw forbidden(
@@ -317,7 +317,7 @@ export class ReportService {
     );
     const expiresAt = new Date(Date.now() + ttlSeconds * 1000).toISOString();
 
-    this.auditRepo.append({
+    await this.auditRepo.append({
       event: 'ReportDownloadTokenIssued',
       actorTenant: `${actor.tenantId ?? actor.muhid} → ${report.id}`,
       outcome: 'Allowed',
@@ -333,17 +333,17 @@ export class ReportService {
     };
   }
 
-  downloadWithToken(reportId: string, token: string): {
+  async downloadWithToken(reportId: string, token: string): Promise<{
     fileName: string;
     mimeType: string;
     buffer: Buffer;
-  } {
+  }> {
     const payload = verifyJwt<DownloadTokenPayload>(token, this.config.jwtAccessSecret);
     if (!payload || payload.reportId !== reportId) {
       throw unauthorized('Invalid or expired download token', 'INVALID_DOWNLOAD_TOKEN');
     }
 
-    const report = this.reportRepo.findById(reportId);
+    const report = await this.reportRepo.findById(reportId);
     if (!report) throw notFound('Medical report not found');
     if (report.verificationStatus === 'Quarantine Scanning') {
       throw forbidden('Document is quarantined', 'REPORT_IN_QUARANTINE');

@@ -6,7 +6,9 @@ export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
   port: number;
   corsOrigin: string;
-  dbPath: string;
+  mongoUri: string;
+  mongoDb: string;
+  seedDemoData: boolean;
   storageDir: string;
   jwtAccessSecret: string;
   jwtAccessTtlSeconds: number;
@@ -45,11 +47,12 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): App
   const resolvedJwtSecret =
     jwtAccessSecret || 'meditrack-dev-only-jwt-secret-change-in-production-32chars';
 
-  const dbPath =
-    env.DB_PATH?.trim() ||
-    (nodeEnv === 'test'
-      ? ':memory:'
-      : path.resolve(process.cwd(), 'backend/data/meditrack.db'));
+  const mongoUri =
+    env.MONGODB_URI?.trim() ||
+    (nodeEnv === 'production' ? '' : 'mongodb://127.0.0.1:27017');
+  if (!mongoUri) {
+    throw new Error('MONGODB_URI is required in production.');
+  }
 
   const storageDir =
     env.STORAGE_DIR?.trim() || path.resolve(process.cwd(), 'backend/storage');
@@ -58,7 +61,9 @@ export function loadConfig(overrides: Partial<Record<string, string>> = {}): App
     nodeEnv,
     port: Number(env.PORT || 4000),
     corsOrigin: env.CORS_ORIGIN?.trim() || 'http://localhost:3000',
-    dbPath,
+    mongoUri,
+    mongoDb: env.MONGODB_DB?.trim() || 'meditrack',
+    seedDemoData: env.SEED_DEMO_DATA === 'true' || nodeEnv === 'test',
     storageDir,
     jwtAccessSecret: resolvedJwtSecret,
     jwtAccessTtlSeconds: Math.max(60, Number(env.JWT_ACCESS_TTL_SECONDS || 900)),

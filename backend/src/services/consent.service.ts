@@ -26,9 +26,11 @@ export class ConsentService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  getPatientConsents(patientMuhid: string) {
-    const requests = this.consentRepo.listRequestsForPatient(patientMuhid);
-    const grants = this.consentRepo.listGrantsForPatient(patientMuhid);
+  async getPatientConsents(patientMuhid: string) {
+    const [requests, grants] = await Promise.all([
+      this.consentRepo.listRequestsForPatient(patientMuhid),
+      this.consentRepo.listGrantsForPatient(patientMuhid),
+    ]);
     const pendingCount = requests.filter((r) => r.status === 'Pending').length;
     return { requests, grants, pendingCount };
   }
@@ -37,12 +39,12 @@ export class ConsentService {
    * Synchronous, fail-closed policy evaluation.
    * Never cached; evaluates live DB state on every clinical request.
    */
-  evaluateDoctorAccess(
+  async evaluateDoctorAccess(
     patientMuhid: string,
     tenantId: string,
     opts: { category?: RecordCategory; recordId?: string } = {}
-  ): ConsentGrant | null {
-    const activeGrants = this.consentRepo.findActiveGrantsForTenant(patientMuhid, tenantId);
+  ): Promise<ConsentGrant | null> {
+    const activeGrants = await this.consentRepo.findActiveGrantsForTenant(patientMuhid, tenantId);
     for (const grant of activeGrants) {
       if (grant.recordId) {
         if (!opts.recordId || grant.recordId !== opts.recordId) {
@@ -68,7 +70,7 @@ export class ConsentService {
     });
   }
 
-  requestPatientConsent(
+  async requestPatientConsent(
     doctorUser: AccessTokenPayload,
     input: {
       patientMuhid: unknown;
@@ -76,16 +78,16 @@ export class ConsentService {
       scopeLabel?: unknown;
       allowedCategories?: unknown;
     }
-  ): { request?: ConsentRequest; alreadyPending: boolean; message: string } {
+  ): Promise<{ request?: ConsentRequest; alreadyPending: boolean; message: string }> {
     const muhid = assertMuhid(input.patientMuhid, 'patientMuhid');
     const tenantId = doctorUser.tenantId;
     if (!tenantId || !doctorUser.doctorId) {
       throw forbidden('Verified tenant clinician identity required');
     }
 
-    const patient = this.patientRepo.findByMuhid(muhid);
+    const patient = await this.patientRepo.findByMuhid(muhid);
     if (!patient) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'MuhidLookupFailed',
         actorTenant: `${muhid} → ${tenantId}`,
         outcome: 'Blocked',
@@ -96,7 +98,7 @@ export class ConsentService {
       throw notFound(`No patient found with MUHID ${muhid}.`);
     }
 
-    const existingPending = this.consentRepo.findPendingRequestForTenant(muhid, tenantId);
+    const existingPending = await this.consentRepo.findPendingRequestForTenant(muhid, tenantId);
     if (existingPending) {
       return {
         request: existingPending,
@@ -105,8 +107,10 @@ export class ConsentService {
       };
     }
 
-    const doctor = this.tenantRepo.findDoctorById(doctorUser.doctorId);
-    const hospital = this.tenantRepo.findHospitalByTenantId(tenantId);
+    const [doctor, hospital] = await Promise.all([
+      this.tenantRepo.findDoctorById(doctorUser.doctorId),
+      this.tenantRepo.findHospitalByTenantId(tenantId),
+    ]);
 
     const windowLabel =
       typeof input.windowLabel === 'string' && input.windowLabel.trim()
@@ -134,9 +138,9 @@ export class ConsentService {
       status: 'Pending',
     };
 
-    return this.client.transaction(() => {
-      const created = this.consentRepo.createRequest(req);
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const created = await this.consentRepo.createRequest(req);
+      await this.auditRepo.append({
         event: 'ConsentRequested',
         actorTenant: `${patient.muhid} ← ${tenantId}`,
         outcome: 'Logged',
@@ -144,7 +148,7 @@ export class ConsentService {
         tenantId,
         patientMuhid: patient.muhid,
       });
-      this.outboxRepo.enqueue('ConsentRequested', {
+      await this.outboxRepo.enqueue('ConsentRequested', {
         requestId: created.id,
         patientMuhid: patient.muhid,
         tenantId,
@@ -157,8 +161,8 @@ export class ConsentService {
     });
   }
 
-  approveRequest(patientMuhid: string, actorUserId: string, requestId: string) {
-    const req = this.consentRepo.findRequestById(requestId);
+  async approveRequest(patientMuhid: string, actorUserId: string, requestId: string) {
+    const req = await this.consentRepo.findRequestById(requestId);
     if (!req) throw notFound('Consent request not found');
     if (req.patientMuhid.toUpperCase() !== patientMuhid.toUpperCase()) {
       throw forbidden('Cannot approve consent request for another patient');
@@ -169,9 +173,10 @@ export class ConsentService {
 
     const { expiryDisplay, expiresAtIso } = computeExpiryFromWindow(req.windowLabel);
 
-    return this.client.transaction(() => {
-      const updatedReq = this.consentRepo.updateRequestStatus(req.id, 'Approved')!;
-      const grant = this.consentRepo.createGrant({
+    return this.client.transaction(async () => {
+      const updatedReq = await this.consentRepo.updateRequestStatus(req.id, 'Approved');
+      if (!updatedReq) throw notFound('Consent request not found');
+      const grant = await this.consentRepo.createGrant({
         id: `GRANT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         patientMuhid: req.patientMuhid,
         recipientLabel: `${req.doctorName} · ${req.hospital}`,
@@ -183,7 +188,7 @@ export class ConsentService {
         status: 'Active',
       });
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'ConsentGranted',
         actorTenant: `${req.patientMuhid} → ${req.tenantId}`,
         outcome: 'Allowed',
@@ -192,7 +197,7 @@ export class ConsentService {
         patientMuhid: req.patientMuhid,
       });
 
-      this.outboxRepo.enqueue('ConsentGranted', {
+      await this.outboxRepo.enqueue('ConsentGranted', {
         grantId: grant.id,
         patientMuhid: req.patientMuhid,
         tenantId: req.tenantId,
@@ -202,8 +207,8 @@ export class ConsentService {
     });
   }
 
-  declineRequest(patientMuhid: string, actorUserId: string, requestId: string) {
-    const req = this.consentRepo.findRequestById(requestId);
+  async declineRequest(patientMuhid: string, actorUserId: string, requestId: string) {
+    const req = await this.consentRepo.findRequestById(requestId);
     if (!req) throw notFound('Consent request not found');
     if (req.patientMuhid.toUpperCase() !== patientMuhid.toUpperCase()) {
       throw forbidden('Cannot decline consent request for another patient');
@@ -212,9 +217,10 @@ export class ConsentService {
       return req;
     }
 
-    return this.client.transaction(() => {
-      const updated = this.consentRepo.updateRequestStatus(req.id, 'Declined')!;
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const updated = await this.consentRepo.updateRequestStatus(req.id, 'Declined');
+      if (!updated) throw notFound('Consent request not found');
+      await this.auditRepo.append({
         event: 'ConsentDeclined',
         actorTenant: `${req.patientMuhid} → ${req.tenantId}`,
         outcome: 'Blocked',
@@ -226,7 +232,7 @@ export class ConsentService {
     });
   }
 
-  grantDirectAccess(
+  async grantDirectAccess(
     patientMuhid: string,
     actorUserId: string,
     input: {
@@ -238,7 +244,7 @@ export class ConsentService {
       windowLabel?: unknown;
       recordId?: unknown;
     }
-  ): ConsentGrant {
+  ): Promise<ConsentGrant> {
     const recipientLabel = assertNonEmptyString(input.recipientLabel, 'recipientLabel', 2, 160);
     const tenantId = assertNonEmptyString(input.tenantId, 'tenantId', 3, 60);
     const scopeLabel = assertNonEmptyString(input.scopeLabel, 'scopeLabel', 2, 200);
@@ -265,8 +271,8 @@ export class ConsentService {
         ? input.recordId.trim()
         : undefined;
 
-    return this.client.transaction(() => {
-      const grant = this.consentRepo.createGrant({
+    return this.client.transaction(async () => {
+      const grant = await this.consentRepo.createGrant({
         id: `GRANT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         patientMuhid,
         recipientLabel,
@@ -279,7 +285,7 @@ export class ConsentService {
         recordId,
       });
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'ConsentGranted',
         actorTenant: `${patientMuhid} → ${tenantId}`,
         outcome: 'Allowed',
@@ -288,7 +294,7 @@ export class ConsentService {
         patientMuhid,
       });
 
-      this.outboxRepo.enqueue('ConsentGranted', {
+      await this.outboxRepo.enqueue('ConsentGranted', {
         grantId: grant.id,
         patientMuhid,
         tenantId,
@@ -298,17 +304,18 @@ export class ConsentService {
     });
   }
 
-  revokeGrant(patientMuhid: string, actorUserId: string, grantId: string): ConsentGrant {
-    const grant = this.consentRepo.findGrantById(grantId);
+  async revokeGrant(patientMuhid: string, actorUserId: string, grantId: string): Promise<ConsentGrant> {
+    const grant = await this.consentRepo.findGrantById(grantId);
     if (!grant) throw notFound('Consent grant not found');
     if (grant.patientMuhid.toUpperCase() !== patientMuhid.toUpperCase()) {
       throw forbidden('Cannot revoke another patient consent grant');
     }
     if (grant.status !== 'Active') return grant;
 
-    return this.client.transaction(() => {
-      const revoked = this.consentRepo.revokeGrant(grant.id)!;
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const revoked = await this.consentRepo.revokeGrant(grant.id);
+      if (!revoked) throw notFound('Consent grant not found');
+      await this.auditRepo.append({
         event: 'ConsentRevoked',
         actorTenant: `${grant.patientMuhid} → ${grant.tenantId}`,
         outcome: 'Logged',
@@ -316,7 +323,7 @@ export class ConsentService {
         tenantId: grant.tenantId,
         patientMuhid: grant.patientMuhid,
       });
-      this.outboxRepo.enqueue('ConsentRevoked', {
+      await this.outboxRepo.enqueue('ConsentRevoked', {
         grantId: grant.id,
         patientMuhid: grant.patientMuhid,
         tenantId: grant.tenantId,
@@ -325,18 +332,18 @@ export class ConsentService {
     });
   }
 
-  revokeAllGrants(patientMuhid: string, actorUserId: string): number {
-    return this.client.transaction(() => {
-      const count = this.consentRepo.revokeAllActiveForPatient(patientMuhid);
+  async revokeAllGrants(patientMuhid: string, actorUserId: string): Promise<number> {
+    return this.client.transaction(async () => {
+      const count = await this.consentRepo.revokeAllActiveForPatient(patientMuhid);
       if (count > 0) {
-        this.auditRepo.append({
+        await this.auditRepo.append({
           event: 'ConsentRevokedAll',
           actorTenant: `${patientMuhid} → All Tenants (${count})`,
           outcome: 'Logged',
           actorUserId,
           patientMuhid,
         });
-        this.outboxRepo.enqueue('ConsentRevoked', {
+        await this.outboxRepo.enqueue('ConsentRevoked', {
           patientMuhid,
           revokedCount: count,
         });

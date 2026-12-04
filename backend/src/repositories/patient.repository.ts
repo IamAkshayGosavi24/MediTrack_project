@@ -1,7 +1,8 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { PatientProfile } from '../types';
 
-interface PatientRow {
+interface PatientRow extends Document {
   id: string;
   muhid: string;
   name: string;
@@ -13,7 +14,7 @@ interface PatientRow {
   chronicConditions: string;
   emergencyContact: string;
   email: string;
-  abhaLinked: number;
+  abhaLinked: boolean | number;
 }
 
 function mapPatient(row: PatientRow): PatientProfile {
@@ -34,56 +35,60 @@ function mapPatient(row: PatientRow): PatientProfile {
 }
 
 export class PatientRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly patients: Collection<PatientRow>;
 
-  findByMuhid(muhid: string): PatientProfile | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM patients WHERE upper(muhid) = upper(?)')
-      .get(muhid.trim()) as PatientRow | undefined;
+  constructor(private readonly client: DatabaseClient) {
+    this.patients = client.collection<PatientRow>('patients');
+  }
+
+  async findByMuhid(muhid: string): Promise<PatientProfile | null> {
+    const row = await this.patients.findOne(
+      { muhid: muhid.trim().toUpperCase() },
+      this.client.options()
+    );
     return row ? mapPatient(row) : null;
   }
 
-  findDuplicate(email: string, name: string, dob: string): PatientProfile | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT * FROM patients
-         WHERE lower(email) = lower(?) OR (lower(name) = lower(?) AND dob = ?)
-         LIMIT 1`
-      )
-      .get(email.trim(), name.trim(), dob) as PatientRow | undefined;
+  async findDuplicate(
+    email: string,
+    name: string,
+    dob: string
+  ): Promise<PatientProfile | null> {
+    const row = await this.patients.findOne(
+      {
+        $or: [
+          { email: email.trim().toLowerCase() },
+          { name: name.trim(), dob },
+        ],
+      },
+      {
+        ...this.client.options(),
+        collation: { locale: 'en', strength: 2 },
+      }
+    );
     return row ? mapPatient(row) : null;
   }
 
-  muhidExists(muhid: string): boolean {
-    const row = this.client.db
-      .prepare('SELECT 1 AS found FROM patients WHERE upper(muhid) = upper(?)')
-      .get(muhid) as { found: number } | undefined;
+  async muhidExists(muhid: string): Promise<boolean> {
+    const row = await this.patients.findOne(
+      { muhid: muhid.trim().toUpperCase() },
+      { ...this.client.options(), projection: { _id: 1 } }
+    );
     return Boolean(row);
   }
 
-  create(profile: PatientProfile): PatientProfile {
+  async create(profile: PatientProfile): Promise<PatientProfile> {
     const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO patients (id, muhid, name, initials, ageGender, dob, bloodGroup, allergiesJson, chronicConditions, emergencyContact, email, abhaLinked, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        profile.id,
-        profile.muhid,
-        profile.name,
-        profile.initials,
-        profile.ageGender,
-        profile.dob,
-        profile.bloodGroup,
-        JSON.stringify(profile.allergies),
-        profile.chronicConditions,
-        profile.emergencyContact,
-        profile.email,
-        profile.abhaLinked ? 1 : 0,
-        now,
-        now
-      );
+    const { allergies, ...patientFields } = profile;
+    const patient: PatientRow & { createdAt: string; updatedAt: string } = {
+      ...patientFields,
+      muhid: profile.muhid.toUpperCase(),
+      allergiesJson: JSON.stringify(allergies),
+      abhaLinked: profile.abhaLinked,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.patients.insertOne(patient, this.client.options());
     return profile;
   }
 }

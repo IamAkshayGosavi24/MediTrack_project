@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -55,9 +56,10 @@ async function loginAs(
 
 test('MediTrack End-to-End Integration Suite', async (t) => {
   const tmpStorage = fs.mkdtempSync(path.join(os.tmpdir(), 'meditrack-test-'));
-  const backend: MediTrackBackend = createApp({
+  const testDatabaseName = `meditrack_test_${crypto.randomUUID().replace(/-/g, '')}`;
+  const backend: MediTrackBackend = await createApp({
     NODE_ENV: 'test',
-    DB_PATH: ':memory:',
+    MONGODB_DB: testDatabaseName,
     STORAGE_DIR: tmpStorage,
   });
 
@@ -65,9 +67,12 @@ test('MediTrack End-to-End Integration Suite', async (t) => {
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  t.after(() => {
-    server.close();
-    backend.close();
+  t.after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    await backend.dbClient.db.dropDatabase();
+    await backend.close();
     fs.rmSync(tmpStorage, { recursive: true, force: true });
   });
 
@@ -474,7 +479,7 @@ test('MediTrack End-to-End Integration Suite', async (t) => {
     assert.equal(blockedDl.body.code, 'REPORT_IN_QUARANTINE');
 
     // Run outbox scanner worker
-    const processed = backend.worker.runOnce();
+    const processed = await backend.worker.runOnce();
     assert.ok(processed >= 1);
 
     // Now download token succeeds and returns decrypted original bytes
@@ -577,10 +582,10 @@ test('MediTrack End-to-End Integration Suite', async (t) => {
     assert.ok(auditOverview.body.data!.integrity.checkedCount > 5);
 
     // Tamper detection check
-    backend.dbClient.db
-      .prepare(`UPDATE audit_logs SET outcome = 'Allowed' WHERE id = 'AUD-102'`)
-      .run();
-    assert.equal(backend.auditRepo.verifyChain().valid, false);
+    await backend.dbClient.db
+      .collection('audit_logs')
+      .updateOne({ id: 'AUD-102' }, { $set: { outcome: 'Allowed' } });
+    assert.equal((await backend.auditRepo.verifyChain()).valid, false);
   });
 
   await t.test('Cursor pagination, linkedRecordId report download, cookie refresh, and tenant suspension enforcement', async () => {

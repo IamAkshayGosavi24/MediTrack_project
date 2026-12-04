@@ -1,133 +1,147 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { DoctorStatus, HospitalStatus } from '../constants/domain';
 import { DoctorRosterItem, HospitalTenant } from '../types';
 
+interface HospitalRow extends Document, HospitalTenant {
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface DoctorRow extends Document, DoctorRosterItem {
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class TenantRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly hospitals: Collection<HospitalRow>;
+  private readonly doctors: Collection<DoctorRow>;
 
-  listHospitals(): HospitalTenant[] {
-    return this.client.db
-      .prepare(
-        `SELECT id, tenantId, name, city, accreditation, status, verifiedRecordsCount
-         FROM hospitals ORDER BY id ASC`
-      )
-      .all() as unknown as HospitalTenant[];
+  constructor(private readonly client: DatabaseClient) {
+    this.hospitals = client.collection<HospitalRow>('hospitals');
+    this.doctors = client.collection<DoctorRow>('doctors');
   }
 
-  findHospitalById(id: string): HospitalTenant | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, tenantId, name, city, accreditation, status, verifiedRecordsCount
-         FROM hospitals WHERE id = ?`
-      )
-      .get(id) as HospitalTenant | undefined;
-    return row ?? null;
+  async listHospitals(): Promise<HospitalTenant[]> {
+    return this.hospitals
+      .find({}, this.client.options())
+      .sort({ id: 1 })
+      .project<HospitalTenant>({ _id: 0 })
+      .toArray();
   }
 
-  findHospitalByTenantId(tenantId: string): HospitalTenant | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, tenantId, name, city, accreditation, status, verifiedRecordsCount
-         FROM hospitals WHERE tenantId = ?`
-      )
-      .get(tenantId) as HospitalTenant | undefined;
-    return row ?? null;
+  async findHospitalById(id: string): Promise<HospitalTenant | null> {
+    return this.hospitals.findOne(
+      { id },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
   }
 
-  findActiveHospitalByNameOrTenant(nameOrTenant: string): HospitalTenant | null {
+  async findHospitalByTenantId(tenantId: string): Promise<HospitalTenant | null> {
+    return this.hospitals.findOne(
+      { tenantId },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
+  }
+
+  async findActiveHospitalByNameOrTenant(nameOrTenant: string): Promise<HospitalTenant | null> {
     const needle = nameOrTenant.trim();
-    const row = this.client.db
-      .prepare(
-        `SELECT id, tenantId, name, city, accreditation, status, verifiedRecordsCount
-         FROM hospitals
-         WHERE status = 'Active' AND (tenantId = ? OR lower(?) LIKE '%' || lower(substr(name, 1, 8)) || '%')
-         LIMIT 1`
-      )
-      .get(needle, needle) as HospitalTenant | undefined;
-    return row ?? null;
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return this.hospitals.findOne(
+      {
+        status: 'Active',
+        $or: [{ tenantId: needle }, { name: { $regex: escaped, $options: 'i' } }],
+      },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
   }
 
-  updateHospitalStatus(id: string, status: HospitalStatus): HospitalTenant | null {
-    this.client.db
-      .prepare('UPDATE hospitals SET status = ?, updatedAt = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
+  async updateHospitalStatus(
+    id: string,
+    status: HospitalStatus
+  ): Promise<HospitalTenant | null> {
+    await this.hospitals.updateOne(
+      { id },
+      { $set: { status, updatedAt: new Date().toISOString() } },
+      this.client.options()
+    );
     return this.findHospitalById(id);
   }
 
-  incrementVerifiedRecordsCount(tenantId: string, delta: number): void {
-    this.client.db
-      .prepare(
-        'UPDATE hospitals SET verifiedRecordsCount = verifiedRecordsCount + ?, updatedAt = ? WHERE tenantId = ?'
-      )
-      .run(delta, new Date().toISOString(), tenantId);
+  async incrementVerifiedRecordsCount(tenantId: string, delta: number): Promise<void> {
+    await this.hospitals.updateOne(
+      { tenantId },
+      { $inc: { verifiedRecordsCount: delta }, $set: { updatedAt: new Date().toISOString() } },
+      this.client.options()
+    );
   }
 
-  listDoctorsByTenant(tenantId: string): DoctorRosterItem[] {
-    return this.client.db
-      .prepare(
-        `SELECT id, name, registrationNumber, department, hospitalName, tenantId, status, invitationExpiresAt
-         FROM doctors WHERE tenantId = ? ORDER BY createdAt DESC`
-      )
-      .all(tenantId) as unknown as DoctorRosterItem[];
+  async listDoctorsByTenant(tenantId: string): Promise<DoctorRosterItem[]> {
+    return this.doctors
+      .find({ tenantId }, this.client.options())
+      .sort({ createdAt: -1 })
+      .project<DoctorRosterItem>({ _id: 0 })
+      .toArray();
   }
 
-  listAllDoctors(): DoctorRosterItem[] {
-    return this.client.db
-      .prepare(
-        `SELECT id, name, registrationNumber, department, hospitalName, tenantId, status, invitationExpiresAt
-         FROM doctors ORDER BY createdAt DESC`
-      )
-      .all() as unknown as DoctorRosterItem[];
+  async listAllDoctors(): Promise<DoctorRosterItem[]> {
+    return this.doctors
+      .find({}, this.client.options())
+      .sort({ createdAt: -1 })
+      .project<DoctorRosterItem>({ _id: 0 })
+      .toArray();
   }
 
-  listActiveDoctorsForDirectory(specialty?: string, query?: string): DoctorRosterItem[] {
-    const rows = this.client.db
-      .prepare(
-        `SELECT d.id, d.name, d.registrationNumber, d.department, d.hospitalName, d.tenantId, d.status
-         FROM doctors d
-         JOIN hospitals h ON h.tenantId = d.tenantId
-         WHERE d.status = 'Active' AND h.status = 'Active'
-         ORDER BY d.name ASC`
+  async listActiveDoctorsForDirectory(
+    specialty?: string,
+    query?: string
+  ): Promise<DoctorRosterItem[]> {
+    const hospitals = await this.hospitals
+      .find({ status: 'Active' }, { ...this.client.options(), projection: { tenantId: 1 } })
+      .toArray();
+    const tenantIds = hospitals.map((hospital) => hospital.tenantId);
+    const rows = await this.doctors
+      .find(
+        { status: 'Active', tenantId: { $in: tenantIds } },
+        this.client.options()
       )
-      .all() as unknown as DoctorRosterItem[];
+      .sort({ name: 1 })
+      .project<DoctorRosterItem>({ _id: 0 })
+      .toArray();
 
-    return rows.filter((d) => {
-      if (specialty && d.department.toLowerCase() !== specialty.trim().toLowerCase()) {
+    return rows.filter((doctor) => {
+      if (specialty && doctor.department.toLowerCase() !== specialty.trim().toLowerCase()) {
         return false;
       }
       if (query) {
         const q = query.trim().toLowerCase();
         return (
-          d.name.toLowerCase().includes(q) ||
-          d.hospitalName.toLowerCase().includes(q) ||
-          d.department.toLowerCase().includes(q)
+          doctor.name.toLowerCase().includes(q) ||
+          doctor.hospitalName.toLowerCase().includes(q) ||
+          doctor.department.toLowerCase().includes(q)
         );
       }
       return true;
     });
   }
 
-  findDoctorById(id: string): DoctorRosterItem | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, name, registrationNumber, department, hospitalName, tenantId, status, invitationExpiresAt
-         FROM doctors WHERE id = ?`
-      )
-      .get(id) as DoctorRosterItem | undefined;
-    return row ?? null;
+  async findDoctorById(id: string): Promise<DoctorRosterItem | null> {
+    return this.doctors.findOne(
+      { id },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
   }
 
-  findDoctorByRegistration(registrationNumber: string): DoctorRosterItem | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, name, registrationNumber, department, hospitalName, tenantId, status, invitationExpiresAt
-         FROM doctors WHERE upper(registrationNumber) = upper(?)`
-      )
-      .get(registrationNumber.trim()) as DoctorRosterItem | undefined;
-    return row ?? null;
+  async findDoctorByRegistration(
+    registrationNumber: string
+  ): Promise<DoctorRosterItem | null> {
+    return this.doctors.findOne(
+      { registrationNumber: registrationNumber.trim().toUpperCase() },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
   }
 
-  createInvitedDoctor(input: {
+  async createInvitedDoctor(input: {
     id: string;
     name: string;
     registrationNumber: string;
@@ -135,31 +149,26 @@ export class TenantRepository {
     hospitalName: string;
     tenantId: string;
     invitationExpiresAt: string;
-  }): DoctorRosterItem {
+  }): Promise<DoctorRosterItem> {
     const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO doctors (id, name, registrationNumber, department, hospitalName, tenantId, status, invitationExpiresAt, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?)`
-      )
-      .run(
-        input.id,
-        input.name,
-        input.registrationNumber.toUpperCase(),
-        input.department,
-        input.hospitalName,
-        input.tenantId,
-        input.invitationExpiresAt,
-        now,
-        now
-      );
-    return this.findDoctorById(input.id)!;
+    const doctor: DoctorRow = {
+      ...input,
+      registrationNumber: input.registrationNumber.toUpperCase(),
+      status: 'Pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.doctors.insertOne(doctor, this.client.options());
+    const { _id: _ignored, ...item } = doctor;
+    return item;
   }
 
-  updateDoctorStatus(id: string, status: DoctorStatus): DoctorRosterItem | null {
-    this.client.db
-      .prepare('UPDATE doctors SET status = ?, updatedAt = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
+  async updateDoctorStatus(id: string, status: DoctorStatus): Promise<DoctorRosterItem | null> {
+    await this.doctors.updateOne(
+      { id },
+      { $set: { status, updatedAt: new Date().toISOString() } },
+      this.client.options()
+    );
     return this.findDoctorById(id);
   }
 }

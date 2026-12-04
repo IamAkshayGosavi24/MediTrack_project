@@ -1,7 +1,8 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { EmergencySOS } from '../types';
 
-interface SosRow {
+interface SosRow extends Document {
   id: string;
   patientMuhid: string;
   patientName: string;
@@ -36,61 +37,59 @@ function mapSos(row: SosRow): EmergencySOS {
 }
 
 export class SosRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly events: Collection<SosRow>;
 
-  listByPatient(patientMuhid: string): EmergencySOS[] {
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM emergency_sos WHERE upper(patientMuhid) = upper(?) ORDER BY dispatchedAt DESC`
-      )
-      .all(patientMuhid) as unknown as SosRow[];
+  constructor(private readonly client: DatabaseClient) {
+    this.events = client.collection<SosRow>('emergency_sos');
+  }
+
+  async listByPatient(patientMuhid: string): Promise<EmergencySOS[]> {
+    const rows = await this.events
+      .find({ patientMuhid: patientMuhid.trim().toUpperCase() }, this.client.options())
+      .sort({ dispatchedAt: -1 })
+      .toArray();
     return rows.map(mapSos);
   }
 
-  listByTenant(tenantId: string): EmergencySOS[] {
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM emergency_sos WHERE tenantId = ? ORDER BY dispatchedAt DESC`
-      )
-      .all(tenantId) as unknown as SosRow[];
+  async listByTenant(tenantId: string): Promise<EmergencySOS[]> {
+    const rows = await this.events
+      .find({ tenantId }, this.client.options())
+      .sort({ dispatchedAt: -1 })
+      .toArray();
     return rows.map(mapSos);
   }
 
-  findById(id: string): EmergencySOS | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM emergency_sos WHERE id = ?')
-      .get(id) as SosRow | undefined;
+  async findById(id: string): Promise<EmergencySOS | null> {
+    const row = await this.events.findOne({ id }, this.client.options());
     return row ? mapSos(row) : null;
   }
 
-  create(sos: EmergencySOS): EmergencySOS {
-    this.client.db
-      .prepare(
-        `INSERT INTO emergency_sos (id, patientMuhid, patientName, bloodGroup, allergiesJson, activeConditions, emergencyContact, receivingHospital, tenantId, dispatchedAt, status, acknowledgedBy, acknowledgedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`
-      )
-      .run(
-        sos.id,
-        sos.patientMuhid,
-        sos.patientName,
-        sos.bloodGroup,
-        JSON.stringify(sos.allergies),
-        sos.activeConditions,
-        sos.emergencyContact,
-        sos.receivingHospital,
-        sos.tenantId,
-        sos.dispatchedAt,
-        sos.status
-      );
+  async create(sos: EmergencySOS): Promise<EmergencySOS> {
+    await this.events.insertOne(
+      {
+        ...sos,
+        patientMuhid: sos.patientMuhid.toUpperCase(),
+        allergiesJson: JSON.stringify(sos.allergies),
+        acknowledgedBy: sos.acknowledgedBy ?? null,
+        acknowledgedAt: sos.acknowledgedAt ?? null,
+      },
+      this.client.options()
+    );
     return sos;
   }
 
-  acknowledge(id: string, actorName: string): EmergencySOS | null {
-    this.client.db
-      .prepare(
-        `UPDATE emergency_sos SET status = 'Acknowledged', acknowledgedBy = ?, acknowledgedAt = ? WHERE id = ?`
-      )
-      .run(actorName, new Date().toISOString(), id);
+  async acknowledge(id: string, actorName: string): Promise<EmergencySOS | null> {
+    await this.events.updateOne(
+      { id },
+      {
+        $set: {
+          status: 'Acknowledged',
+          acknowledgedBy: actorName,
+          acknowledgedAt: new Date().toISOString(),
+        },
+      },
+      this.client.options()
+    );
     return this.findById(id);
   }
 }

@@ -37,7 +37,7 @@ export class AuthService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  private issueTokens(user: UserRecord) {
+  private async issueTokens(user: UserRecord) {
     const accessToken = signJwt<AccessTokenPayload>(
       {
         sub: user.id,
@@ -57,7 +57,7 @@ export class AuthService {
     const expiresAtIso = new Date(
       Date.now() + this.config.refreshTokenTtlDays * 24 * 60 * 60 * 1000
     ).toISOString();
-    this.userRepo.createRefreshSession(user.id, sha256Hex(refreshToken), expiresAtIso);
+    await this.userRepo.createRefreshSession(user.id, sha256Hex(refreshToken), expiresAtIso);
 
     return {
       accessToken,
@@ -66,7 +66,7 @@ export class AuthService {
     };
   }
 
-  login(input: {
+  async login(input: {
     identifier: unknown;
     password: unknown;
     role: unknown;
@@ -78,13 +78,13 @@ export class AuthService {
 
     let user: UserRecord | null = null;
     if (role === 'patient' && MUHID_REGEX.test(identifier)) {
-      user = this.userRepo.findPatientUserByMuhid(identifier);
+      user = await this.userRepo.findPatientUserByMuhid(identifier);
     } else {
-      user = this.userRepo.findByEmailAndRole(identifier, role);
+      user = await this.userRepo.findByEmailAndRole(identifier, role);
     }
 
     if (!user || !verifyPassword(password, user.passwordHash)) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'LoginFailed',
         actorTenant: `${identifier} (${role})`,
         outcome: 'Blocked',
@@ -94,7 +94,7 @@ export class AuthService {
     }
 
     if (user.status !== 'Active') {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'LoginBlockedSuspended',
         actorTenant: `${user.email} (${role})`,
         outcome: 'Blocked',
@@ -113,7 +113,7 @@ export class AuthService {
         this.config.nodeEnv
       );
       if (!validMfa) {
-        this.auditRepo.append({
+        await this.auditRepo.append({
           event: 'MfaVerificationFailed',
           actorTenant: `${user.email} → ${user.tenantId ?? 'Platform'}`,
           outcome: 'Blocked',
@@ -125,18 +125,18 @@ export class AuthService {
     }
 
     if ((role === 'doctor' || role === 'hospital') && user.tenantId) {
-      const hospital = this.tenantRepo.findHospitalByTenantId(user.tenantId);
+      const hospital = await this.tenantRepo.findHospitalByTenantId(user.tenantId);
       if (!hospital || hospital.status !== 'Active') {
         throw forbidden('Hospital tenant is not active', 'TENANT_NOT_ACTIVE');
       }
     }
 
-    const tokens = this.issueTokens(user);
+    const tokens = await this.issueTokens(user);
     const patientProfile = user.patientMuhid
-      ? this.patientRepo.findByMuhid(user.patientMuhid)
+      ? await this.patientRepo.findByMuhid(user.patientMuhid)
       : null;
 
-    this.auditRepo.append({
+    await this.auditRepo.append({
       event: 'UserLoggedIn',
       actorTenant: `${user.patientMuhid ?? user.email} → ${user.tenantId ?? role}`,
       outcome: 'Allowed',
@@ -152,33 +152,33 @@ export class AuthService {
     };
   }
 
-  refresh(rawRefreshToken: unknown) {
+  async refresh(rawRefreshToken: unknown) {
     const token = assertNonEmptyString(rawRefreshToken, 'refreshToken', 10, 500);
     const tokenHash = sha256Hex(token);
-    const session = this.userRepo.findActiveSessionByTokenHash(tokenHash);
+    const session = await this.userRepo.findActiveSessionByTokenHash(tokenHash);
     if (!session) {
       throw unauthorized('Invalid or expired refresh token', 'INVALID_REFRESH_TOKEN');
     }
 
-    const user = this.userRepo.findById(session.userId);
+    const user = await this.userRepo.findById(session.userId);
     if (!user || user.status !== 'Active') {
-      this.userRepo.revokeSession(session.id);
+      await this.userRepo.revokeSession(session.id);
       throw unauthorized('User account unavailable', 'INVALID_REFRESH_TOKEN');
     }
 
-    return this.client.transaction(() => {
-      this.userRepo.revokeSession(session.id);
+    return this.client.transaction(async () => {
+      await this.userRepo.revokeSession(session.id);
       return this.issueTokens(user);
     });
   }
 
-  logout(rawRefreshToken?: unknown): void {
+  async logout(rawRefreshToken?: unknown): Promise<void> {
     if (typeof rawRefreshToken === 'string' && rawRefreshToken.trim()) {
-      this.userRepo.revokeSessionByTokenHash(sha256Hex(rawRefreshToken.trim()));
+      await this.userRepo.revokeSessionByTokenHash(sha256Hex(rawRefreshToken.trim()));
     }
   }
 
-  registerPatient(input: {
+  async registerPatient(input: {
     name: unknown;
     email: unknown;
     password?: unknown;
@@ -199,10 +199,12 @@ export class AuthService {
         ? assertNonEmptyString(input.password, 'password', 8, 128)
         : `MediTrack#${crypto.randomBytes(8).toString('hex')}`;
 
-    const duplicate = this.patientRepo.findDuplicate(email, name, dob);
-    const existingUser = this.userRepo.findByEmail(email);
+    const [duplicate, existingUser] = await Promise.all([
+      this.patientRepo.findDuplicate(email, name, dob),
+      this.userRepo.findByEmail(email),
+    ]);
     if (duplicate || existingUser) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'DuplicateIdentityFlagged',
         actorTenant: `${duplicate?.muhid ?? email} → Registration Review`,
         outcome: 'Blocked',
@@ -245,12 +247,12 @@ export class AuthService {
     const currentYear = new Date().getUTCFullYear();
     const age = Math.max(1, currentYear - (Number.isNaN(birthYear) ? 1995 : birthYear));
 
-    return this.client.transaction(() => {
+    return this.client.transaction(async () => {
       let muhid = '';
       for (let i = 0; i < 10; i++) {
         const digits = String(crypto.randomInt(100000, 999999));
         const candidate = `MT-${currentYear}-${digits}`;
-        if (!this.patientRepo.muhidExists(candidate)) {
+        if (!(await this.patientRepo.muhidExists(candidate))) {
           muhid = candidate;
           break;
         }
@@ -274,15 +276,15 @@ export class AuthService {
         abhaLinked,
       };
 
-      this.patientRepo.create(patient);
-      const user = this.userRepo.createPatientUser({
+      await this.patientRepo.create(patient);
+      const user = await this.userRepo.createPatientUser({
         email,
         passwordHash: hashPassword(rawPassword),
         name,
         patientMuhid: muhid,
       });
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'PatientRegistered',
         actorTenant: `${muhid} → Global Identity`,
         outcome: 'Allowed',
@@ -290,12 +292,12 @@ export class AuthService {
         patientMuhid: muhid,
       });
 
-      this.outboxRepo.enqueue('PatientRegistered', {
+      await this.outboxRepo.enqueue('PatientRegistered', {
         patientMuhid: muhid,
         email,
       });
 
-      const tokens = this.issueTokens(user);
+      const tokens = await this.issueTokens(user);
       return {
         muhid,
         patient,
@@ -305,11 +307,11 @@ export class AuthService {
     });
   }
 
-  recoverAccount(rawEmail: unknown): { message: string; muhidPreserved: boolean } {
+  async recoverAccount(rawEmail: unknown): Promise<{ message: string; muhidPreserved: boolean }> {
     const email = assertEmail(rawEmail, 'email');
-    const user = this.userRepo.findByEmail(email);
+    const user = await this.userRepo.findByEmail(email);
 
-    this.auditRepo.append({
+    await this.auditRepo.append({
       event: 'AccountRecoveryRequested',
       actorTenant: user?.patientMuhid
         ? `${user.patientMuhid} → Credential Recovery`
@@ -320,7 +322,7 @@ export class AuthService {
     });
 
     if (user) {
-      this.outboxRepo.enqueue('AccountRecoveryRequested', {
+      await this.outboxRepo.enqueue('AccountRecoveryRequested', {
         userId: user.id,
         email: user.email,
         muhidPreserved: true,
@@ -333,16 +335,16 @@ export class AuthService {
     };
   }
 
-  getMe(userId: string) {
-    const user = this.userRepo.findById(userId);
+  async getMe(userId: string) {
+    const user = await this.userRepo.findById(userId);
     if (!user) throw unauthorized('User not found');
     const patientProfile = user.patientMuhid
-      ? this.patientRepo.findByMuhid(user.patientMuhid)
+      ? await this.patientRepo.findByMuhid(user.patientMuhid)
       : null;
     const hospital = user.tenantId
-      ? this.tenantRepo.findHospitalByTenantId(user.tenantId)
+      ? await this.tenantRepo.findHospitalByTenantId(user.tenantId)
       : null;
-    const doctor = user.doctorId ? this.tenantRepo.findDoctorById(user.doctorId) : null;
+    const doctor = user.doctorId ? await this.tenantRepo.findDoctorById(user.doctorId) : null;
     return {
       user: toPublicUser(user),
       patientProfile,

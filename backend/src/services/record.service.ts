@@ -17,7 +17,7 @@ export class RecordService {
     private readonly auditRepo: AuditRepository
   ) {}
 
-  listForPatient(
+  async listForPatient(
     patientMuhid: string,
     query: {
       category?: string;
@@ -34,7 +34,7 @@ export class RecordService {
         ? assertEnum(query.category, RECORD_CATEGORIES, 'category')
         : 'all';
     const sort = query.sort === 'oldest' ? 'oldest' : 'newest';
-    const all = this.recordRepo.listByPatient(patientMuhid, {
+    const all = await this.recordRepo.listByPatient(patientMuhid, {
       category: category as RecordCategory | 'all',
       query: query.q,
       sort,
@@ -57,8 +57,8 @@ export class RecordService {
     return { records: all, total, nextCursor: null };
   }
 
-  getRecordForPatient(patientMuhid: string, recordId: string) {
-    const rec = this.recordRepo.findById(recordId);
+  async getRecordForPatient(patientMuhid: string, recordId: string) {
+    const rec = await this.recordRepo.findById(recordId);
     if (!rec) throw notFound('Medical record not found');
     if (rec.patientMuhid.toUpperCase() !== patientMuhid.toUpperCase()) {
       throw forbidden('Cannot access records belonging to another patient');
@@ -70,14 +70,14 @@ export class RecordService {
    * Doctor cross-hospital history lookup (BR-003, BR-004).
    * Knowing MUHID alone NEVER discloses clinical history.
    */
-  lookupPatientForDoctor(doctorUser: AccessTokenPayload, rawMuhid: string) {
+  async lookupPatientForDoctor(doctorUser: AccessTokenPayload, rawMuhid: string) {
     const muhid = assertMuhid(rawMuhid, 'muhid');
     const tenantId = doctorUser.tenantId;
     if (!tenantId) throw forbidden('Active tenant context required');
 
-    const patient = this.patientRepo.findByMuhid(muhid);
+    const patient = await this.patientRepo.findByMuhid(muhid);
     if (!patient) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'MuhidLookupFailed',
         actorTenant: `${muhid} → ${tenantId}`,
         outcome: 'Blocked',
@@ -94,9 +94,12 @@ export class RecordService {
       };
     }
 
-    const activeGrants = this.consentRepo.findActiveGrantsForTenant(patient.muhid, tenantId);
+    const activeGrants = await this.consentRepo.findActiveGrantsForTenant(
+      patient.muhid,
+      tenantId
+    );
     if (activeGrants.length === 0) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'ClinicalReadBlockedNoConsent',
         actorTenant: `${patient.muhid} ← ${tenantId}`,
         outcome: 'Blocked',
@@ -113,12 +116,12 @@ export class RecordService {
       };
     }
 
-    const allRecords = this.recordRepo.listByPatient(patient.muhid, { sort: 'newest' });
+    const allRecords = await this.recordRepo.listByPatient(patient.muhid, { sort: 'newest' });
     const permittedRecords = allRecords.filter((rec) =>
       this.consentService.isRecordPermittedByGrants(activeGrants, rec.id, rec.category)
     );
 
-    this.auditRepo.append({
+    await this.auditRepo.append({
       event: 'ClinicalHistoryAccessed',
       actorTenant: `${tenantId} → ${patient.muhid} (${permittedRecords.length} records)`,
       outcome: 'Allowed',

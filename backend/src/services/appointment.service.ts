@@ -19,11 +19,11 @@ export class AppointmentService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  listDoctors(specialty?: string, query?: string) {
+  async listDoctors(specialty?: string, query?: string) {
     return this.tenantRepo.listActiveDoctorsForDirectory(specialty, query);
   }
 
-  listForActor(actor: AccessTokenPayload): Appointment[] {
+  async listForActor(actor: AccessTokenPayload): Promise<Appointment[]> {
     if (actor.role === 'patient' && actor.muhid) {
       return this.apptRepo.listByPatient(actor.muhid);
     }
@@ -33,7 +33,7 @@ export class AppointmentService {
     throw forbidden('Role is not permitted to list appointments');
   }
 
-  book(
+  async book(
     patientMuhid: string,
     actorUserId: string,
     input: {
@@ -43,22 +43,21 @@ export class AppointmentService {
       date: unknown;
       slot: unknown;
     }
-  ): Appointment {
+  ): Promise<Appointment> {
     const specialty = assertNonEmptyString(input.specialty, 'specialty', 2, 100);
     const doctorOption = assertNonEmptyString(input.doctorOption, 'doctorOption', 2, 160);
     const isoDate = assertIsoDate(input.date, 'date', true);
     const slot = assertNonEmptyString(input.slot, 'slot', 4, 20);
 
     const [doctorNamePart, hospitalPart] = doctorOption.split('·').map((s) => s.trim());
-    const matchedDoc =
-      typeof input.doctorId === 'string' && input.doctorId.trim()
-        ? this.tenantRepo.findDoctorById(input.doctorId.trim())
-        : null;
+    const matchedDoc = typeof input.doctorId === 'string' && input.doctorId.trim()
+      ? await this.tenantRepo.findDoctorById(input.doctorId.trim())
+      : null;
 
     const resolvedHospital = matchedDoc
-      ? this.tenantRepo.findHospitalByTenantId(matchedDoc.tenantId)
+      ? await this.tenantRepo.findHospitalByTenantId(matchedDoc.tenantId)
       : hospitalPart
-        ? this.tenantRepo.findActiveHospitalByNameOrTenant(hospitalPart)
+        ? await this.tenantRepo.findActiveHospitalByNameOrTenant(hospitalPart)
         : null;
 
     const tenantId =
@@ -84,9 +83,9 @@ export class AppointmentService {
       status: 'Confirmed',
     };
 
-    return this.client.transaction(() => {
-      const created = this.apptRepo.create(appt);
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const created = await this.apptRepo.create(appt);
+      await this.auditRepo.append({
         event: 'AppointmentConfirmed',
         actorTenant: `${patientMuhid} → ${tenantId}`,
         outcome: 'Allowed',
@@ -94,7 +93,7 @@ export class AppointmentService {
         tenantId,
         patientMuhid,
       });
-      this.outboxRepo.enqueue('AppointmentConfirmed', {
+      await this.outboxRepo.enqueue('AppointmentConfirmed', {
         appointmentId: created.id,
         patientMuhid,
         tenantId,
@@ -103,16 +102,17 @@ export class AppointmentService {
     });
   }
 
-  cancel(patientMuhid: string, actorUserId: string, appointmentId: string): Appointment {
-    const appt = this.apptRepo.findById(appointmentId);
+  async cancel(patientMuhid: string, actorUserId: string, appointmentId: string): Promise<Appointment> {
+    const appt = await this.apptRepo.findById(appointmentId);
     if (!appt) throw notFound('Appointment not found');
     if (appt.patientMuhid.toUpperCase() !== patientMuhid.toUpperCase()) {
       throw forbidden('Cannot cancel another patient appointment');
     }
 
-    return this.client.transaction(() => {
-      const updated = this.apptRepo.updateStatus(appt.id, 'Cancelled')!;
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const updated = await this.apptRepo.updateStatus(appt.id, 'Cancelled');
+      if (!updated) throw notFound('Appointment not found');
+      await this.auditRepo.append({
         event: 'AppointmentCancelled',
         actorTenant: `${patientMuhid} → ${appt.tenantId}`,
         outcome: 'Logged',

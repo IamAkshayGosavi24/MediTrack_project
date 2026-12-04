@@ -41,42 +41,42 @@ function clearRefreshCookie(res: Response): void {
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
-  login = (req: Request, res: Response): void => {
-    const result = this.authService.login(req.body ?? {});
+  login = async (req: Request, res: Response): Promise<void> => {
+    const result = await this.authService.login(req.body ?? {});
     setRefreshCookie(res, result.refreshToken);
     res.status(200).json({ success: true, data: result });
   };
 
-  refresh = (req: Request, res: Response): void => {
+  refresh = async (req: Request, res: Response): Promise<void> => {
     const token =
       req.body?.refreshToken ?? parseCookieValue(req.headers.cookie, REFRESH_COOKIE_NAME);
-    const result = this.authService.refresh(token);
+    const result = await this.authService.refresh(token);
     setRefreshCookie(res, result.refreshToken);
     res.status(200).json({ success: true, data: result });
   };
 
-  logout = (req: Request, res: Response): void => {
+  logout = async (req: Request, res: Response): Promise<void> => {
     const token =
       req.body?.refreshToken ?? parseCookieValue(req.headers.cookie, REFRESH_COOKIE_NAME);
-    this.authService.logout(token);
+    await this.authService.logout(token);
     clearRefreshCookie(res);
     res.status(204).end();
   };
 
-  registerPatient = (req: Request, res: Response): void => {
-    const result = this.authService.registerPatient(req.body ?? {});
+  registerPatient = async (req: Request, res: Response): Promise<void> => {
+    const result = await this.authService.registerPatient(req.body ?? {});
     setRefreshCookie(res, result.refreshToken);
     res.status(201).json({ success: true, data: result });
   };
 
-  recover = (req: Request, res: Response): void => {
-    const result = this.authService.recoverAccount(req.body?.email);
+  recover = async (req: Request, res: Response): Promise<void> => {
+    const result = await this.authService.recoverAccount(req.body?.email);
     res.status(200).json({ success: true, data: result });
   };
 
-  me = (req: Request, res: Response): void => {
+  me = async (req: Request, res: Response): Promise<void> => {
     if (!req.user) throw unauthorized();
-    const result = this.authService.getMe(req.user.sub);
+    const result = await this.authService.getMe(req.user.sub);
     res.status(200).json({ success: true, data: result });
   };
 }

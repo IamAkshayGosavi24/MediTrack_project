@@ -21,24 +21,24 @@ export class SosService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  dispatch(
+  async dispatch(
     patientMuhid: string,
     actorUserId: string,
     input: { receivingHospital: unknown; tenantId?: unknown }
-  ): EmergencySOS {
+  ): Promise<EmergencySOS> {
     const receivingHospital = assertNonEmptyString(
       input.receivingHospital,
       'receivingHospital',
       3,
       160
     );
-    const patient = this.patientRepo.findByMuhid(patientMuhid);
+    const patient = await this.patientRepo.findByMuhid(patientMuhid);
     if (!patient) throw notFound('Patient profile not found');
 
     const matchedHospital =
       typeof input.tenantId === 'string' && input.tenantId.trim()
-        ? this.tenantRepo.findHospitalByTenantId(input.tenantId.trim())
-        : this.tenantRepo.findActiveHospitalByNameOrTenant(receivingHospital);
+        ? await this.tenantRepo.findHospitalByTenantId(input.tenantId.trim())
+        : await this.tenantRepo.findActiveHospitalByNameOrTenant(receivingHospital);
 
     const tenantId =
       matchedHospital?.tenantId ??
@@ -62,9 +62,9 @@ export class SosService {
       status: 'Active',
     };
 
-    return this.client.transaction(() => {
-      const created = this.sosRepo.create(sos);
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const created = await this.sosRepo.create(sos);
+      await this.auditRepo.append({
         event: 'EmergencyRequested',
         actorTenant: `${patient.muhid} → ${tenantId} (${created.id})`,
         outcome: 'Logged',
@@ -72,7 +72,7 @@ export class SosService {
         tenantId,
         patientMuhid: patient.muhid,
       });
-      this.outboxRepo.enqueue('EmergencyRequested', {
+      await this.outboxRepo.enqueue('EmergencyRequested', {
         sosId: created.id,
         patientMuhid: patient.muhid,
         tenantId,
@@ -81,7 +81,7 @@ export class SosService {
     });
   }
 
-  listForActor(actor: AccessTokenPayload): EmergencySOS[] {
+  async listForActor(actor: AccessTokenPayload): Promise<EmergencySOS[]> {
     if (actor.role === 'patient' && actor.muhid) {
       return this.sosRepo.listByPatient(actor.muhid);
     }
@@ -91,14 +91,14 @@ export class SosService {
     throw forbidden('Role cannot list SOS events');
   }
 
-  acknowledge(hospitalUser: AccessTokenPayload, sosId: string): EmergencySOS {
+  async acknowledge(hospitalUser: AccessTokenPayload, sosId: string): Promise<EmergencySOS> {
     if (!hospitalUser.tenantId) {
       throw forbidden('Tenant context required');
     }
-    const sos = this.sosRepo.findById(sosId);
+    const sos = await this.sosRepo.findById(sosId);
     if (!sos) throw notFound('Emergency SOS not found');
     if (sos.tenantId !== hospitalUser.tenantId) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'CrossTenantSosAccessBlocked',
         actorTenant: `${hospitalUser.tenantId} → ${sos.tenantId} (${sos.id})`,
         outcome: 'Blocked',
@@ -109,9 +109,10 @@ export class SosService {
     }
     if (sos.status === 'Acknowledged') return sos;
 
-    return this.client.transaction(() => {
-      const updated = this.sosRepo.acknowledge(sos.id, hospitalUser.name)!;
-      this.auditRepo.append({
+    return this.client.transaction(async () => {
+      const updated = await this.sosRepo.acknowledge(sos.id, hospitalUser.name);
+      if (!updated) throw notFound('Emergency SOS not found');
+      await this.auditRepo.append({
         event: 'EmergencyAcknowledged',
         actorTenant: `${sos.tenantId} · ${sos.id}`,
         outcome: 'Logged',

@@ -5,28 +5,38 @@ import { badRequest, forbidden, unauthorized } from '../utils/errors';
 export class ReportController {
   constructor(private readonly reportService: ReportService) {}
 
-  list = (req: Request, res: Response): void => {
+  list = async (req: Request, res: Response): Promise<void> => {
     if (!req.user?.muhid) throw forbidden('Patient MUHID context required');
-    const reports = this.reportService.listForPatient(req.user.muhid);
+    const reports = await this.reportService.listForPatient(req.user.muhid);
     res.status(200).json({ success: true, data: { reports } });
   };
 
-  upload = (req: Request, res: Response): void => {
+  upload = async (req: Request, res: Response): Promise<void> => {
     if (!req.user?.muhid) throw forbidden('Patient MUHID context required');
-    const data = this.reportService.uploadPatientReport(req.user.muhid, req.user.sub, req.body ?? {});
+    const data = await this.reportService.uploadPatientReport(
+      req.user.muhid,
+      req.user.sub,
+      req.body ?? {}
+    );
     res.status(201).json({ success: true, data });
   };
 
-  issueDownloadToken = (req: Request, res: Response): void => {
+  issueDownloadToken = async (req: Request, res: Response): Promise<void> => {
     if (!req.user) throw unauthorized();
-    const data = this.reportService.issueDownloadToken(req.user, String(req.params.reportId));
+    const data = await this.reportService.issueDownloadToken(
+      req.user,
+      String(req.params.reportId)
+    );
     res.status(200).json({ success: true, data });
   };
 
-  download = (req: Request, res: Response): void => {
+  download = async (req: Request, res: Response): Promise<void> => {
     const token = typeof req.query.token === 'string' ? req.query.token : '';
     if (!token) throw badRequest('Download token is required');
-    const file = this.reportService.downloadWithToken(String(req.params.reportId), token);
+    const file = await this.reportService.downloadWithToken(
+      String(req.params.reportId),
+      token
+    );
     res.setHeader('Content-Type', file.mimeType);
     res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
     res.status(200).send(file.buffer);

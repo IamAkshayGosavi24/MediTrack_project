@@ -1,4 +1,7 @@
-import { DatabaseClient } from '../config/database';
+import { DatabaseSync } from 'node:sqlite';
+import { Document } from 'mongodb';
+import type { DatabaseClient } from '../config/database';
+import { applySchema } from './schema';
 import { hashPassword, sha256Hex } from '../utils/crypto';
 
 export function computeAuditHash(
@@ -12,7 +15,12 @@ export function computeAuditHash(
   return sha256Hex(`${prevHash}|${id}|${timestamp}|${event}|${actorTenant}|${outcome}`);
 }
 
-export function seedDatabase(client: DatabaseClient): void {
+export interface SeedDatabaseClient {
+  db: DatabaseSync;
+  transaction<T>(fn: () => T): T;
+}
+
+export function seedDatabase(client: SeedDatabaseClient): void {
   const existing = client.db.prepare('SELECT COUNT(*) AS cnt FROM patients').get() as { cnt: number };
   if (existing.cnt > 0) return;
 
@@ -723,4 +731,56 @@ export function seedDatabase(client: DatabaseClient): void {
       hash2
     );
   });
+}
+
+export async function seedMongoDatabase(client: DatabaseClient): Promise<void> {
+  if ((await client.collection('patients').countDocuments()) > 0) return;
+
+  const sqlite = new DatabaseSync(':memory:');
+  try {
+    applySchema(sqlite);
+    seedDatabase({
+      db: sqlite,
+      transaction<T>(fn: () => T): T {
+        sqlite.exec('BEGIN IMMEDIATE');
+        try {
+          const result = fn();
+          sqlite.exec('COMMIT');
+          return result;
+        } catch (error) {
+          sqlite.exec('ROLLBACK');
+          throw error;
+        }
+      },
+    });
+
+    const collections = [
+      'users',
+      'sessions',
+      'hospitals',
+      'doctors',
+      'patients',
+      'medical_records',
+      'medical_reports',
+      'prescriptions',
+      'prescription_versions',
+      'consent_requests',
+      'consent_grants',
+      'appointments',
+      'emergency_sos',
+      'audit_logs',
+      'outbox_events',
+    ];
+
+    await client.transaction(async () => {
+      for (const name of collections) {
+        const rows = sqlite.prepare(`SELECT * FROM "${name}"`).all() as Document[];
+        if (rows.length > 0) {
+          await client.collection(name).insertMany(rows, client.options());
+        }
+      }
+    });
+  } finally {
+    sqlite.close();
+  }
 }

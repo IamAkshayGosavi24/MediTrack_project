@@ -2,7 +2,7 @@ import { createApp } from './app';
 import { Logger } from './config/logger';
 
 const logger = new Logger();
-const backend = createApp();
+const backend = await createApp();
 
 backend.worker.start(backend.config.workerPollMs);
 
@@ -16,8 +16,13 @@ const server = backend.app.listen(backend.config.port, () => {
 function shutdown(signal: string) {
   logger.info('meditrack_backend_shutting_down', { signal });
   server.close(() => {
-    backend.close();
-    process.exit(0);
+    void backend.close().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        console.error('Failed to close MongoDB connection', error);
+        process.exit(1);
+      }
+    );
   });
 }
 

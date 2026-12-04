@@ -12,27 +12,27 @@ export class OutboxWorker {
     private readonly logger: Logger
   ) {}
 
-  runOnce(): number {
+  async runOnce(): Promise<number> {
     this.lastTickAt = new Date().toISOString();
-    const events = this.outboxRepo.claimPending(20);
+    const events = await this.outboxRepo.claimPending(20);
     let processed = 0;
 
     for (const ev of events) {
       try {
         const payload = JSON.parse(ev.payloadJson) as Record<string, unknown>;
         if (ev.eventType === 'ReportUploaded' && typeof payload.reportId === 'string') {
-          this.reportService.scanAndPromoteQuarantinedReport(payload.reportId);
+          await this.reportService.scanAndPromoteQuarantinedReport(payload.reportId);
         } else {
           this.logger.info('outbox_event_dispatched', {
             outboxId: ev.id,
             eventType: ev.eventType,
           });
         }
-        this.outboxRepo.markProcessed(ev.id);
+        await this.outboxRepo.markProcessed(ev.id);
         processed += 1;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unknown worker error';
-        this.outboxRepo.markFailed(ev.id, ev.attempts, msg);
+        await this.outboxRepo.markFailed(ev.id, ev.attempts, msg);
         this.logger.error('outbox_event_failed', {
           outboxId: ev.id,
           eventType: ev.eventType,
@@ -47,7 +47,11 @@ export class OutboxWorker {
   start(intervalMs: number): void {
     if (this.timer) return;
     this.timer = setInterval(() => {
-      this.runOnce();
+      void this.runOnce().catch((err: unknown) => {
+        this.logger.error('outbox_worker_tick_failed', {
+          errorMessage: err instanceof Error ? err.message : 'Unknown worker error',
+        });
+      });
     }, intervalMs);
     this.timer.unref();
   }

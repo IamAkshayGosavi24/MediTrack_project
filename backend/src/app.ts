@@ -13,8 +13,7 @@ import { PatientController } from './controllers/patient.controller';
 import { PrescriptionController } from './controllers/prescription.controller';
 import { ReportController } from './controllers/report.controller';
 import { SosController } from './controllers/sos.controller';
-import { applySchema } from './db/schema';
-import { seedDatabase } from './db/seed';
+import { seedMongoDatabase } from './db/seed';
 import { OutboxWorker } from './jobs/outboxWorker';
 import { createAuthMiddleware } from './middlewares/auth.middleware';
 import { errorHandlerMiddleware, notFoundHandler } from './middlewares/errorHandler';
@@ -51,16 +50,17 @@ export interface MediTrackBackend {
   worker: OutboxWorker;
   auditRepo: AuditRepository;
   outboxRepo: OutboxRepository;
-  close: () => void;
+  close: () => Promise<void>;
 }
 
-export function createApp(overrides: Partial<Record<string, string>> = {}): MediTrackBackend {
+export async function createApp(
+  overrides: Partial<Record<string, string>> = {}
+): Promise<MediTrackBackend> {
   const config = loadConfig(overrides);
   const logger = new Logger(config.nodeEnv === 'test');
-  const dbClient = new DatabaseClient(config.dbPath);
-
-  applySchema(dbClient.db);
-  seedDatabase(dbClient);
+  const dbClient = new DatabaseClient(config.mongoUri, config.mongoDb);
+  await dbClient.connect();
+  if (config.seedDemoData) await seedMongoDatabase(dbClient);
 
   const storage = new EncryptedVaultStorage(config.storageDir, config.encryptionKey);
 
@@ -184,8 +184,8 @@ export function createApp(overrides: Partial<Record<string, string>> = {}): Medi
       authorizeRoles,
       requireActiveVerifiedDoctor,
       rateLimiter,
-      healthCheck: () => ({
-        db: dbClient.ping(),
+      healthCheck: async () => ({
+        db: await dbClient.ping(),
         lastWorkerTick: worker.lastTickAt,
       }),
       controllers,
@@ -204,7 +204,7 @@ export function createApp(overrides: Partial<Record<string, string>> = {}): Medi
     outboxRepo,
     close: () => {
       worker.stop();
-      dbClient.close();
+      return dbClient.close();
     },
   };
 }

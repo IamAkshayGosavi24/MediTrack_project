@@ -1,53 +1,26 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { RecordCategory, VerificationStatus } from '../constants/domain';
 import { MedicalRecord } from '../types';
 
-interface RecordRow {
-  id: string;
-  patientMuhid: string;
-  category: RecordCategory;
-  icon: string;
-  title: string;
-  dateDisplay: string;
-  isoDate: string;
-  hospital: string;
-  tenantId: string;
-  doctor: string;
-  doctorLine: string;
-  verificationStatus: VerificationStatus;
-  summary: string;
-  fileName: string;
-  scanStatus: string;
-  prescriptionId: string | null;
-  version: number;
+interface RecordRow extends Document, MedicalRecord {
+  deletedAt: string | null;
+  createdAt: string;
 }
 
 function mapRecord(row: RecordRow): MedicalRecord {
-  return {
-    id: row.id,
-    patientMuhid: row.patientMuhid,
-    category: row.category,
-    icon: row.icon,
-    title: row.title,
-    dateDisplay: row.dateDisplay,
-    isoDate: row.isoDate,
-    hospital: row.hospital,
-    tenantId: row.tenantId,
-    doctor: row.doctor,
-    doctorLine: row.doctorLine,
-    verificationStatus: row.verificationStatus,
-    summary: row.summary,
-    fileName: row.fileName,
-    scanStatus: row.scanStatus,
-    prescriptionId: row.prescriptionId ?? undefined,
-    version: row.version,
-  };
+  const { _id: _ignored, deletedAt: _deletedAt, createdAt: _createdAt, ...record } = row;
+  return record;
 }
 
 export class RecordRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly records: Collection<RecordRow>;
 
-  listByPatient(
+  constructor(private readonly client: DatabaseClient) {
+    this.records = client.collection<RecordRow>('medical_records');
+  }
+
+  async listByPatient(
     patientMuhid: string,
     opts: {
       category?: RecordCategory | 'all';
@@ -56,80 +29,68 @@ export class RecordRepository {
       hospital?: string;
       doctor?: string;
     } = {}
-  ): MedicalRecord[] {
-    const order = opts.sort === 'oldest' ? 'ASC' : 'DESC';
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM medical_records
-         WHERE upper(patientMuhid) = upper(?) AND deletedAt IS NULL
-         ORDER BY isoDate ${order}, createdAt ${order}`
+  ): Promise<MedicalRecord[]> {
+    const direction = opts.sort === 'oldest' ? 1 : -1;
+    const rows = await this.records
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase(), deletedAt: null },
+        this.client.options()
       )
-      .all(patientMuhid) as unknown as RecordRow[];
+      .sort({ isoDate: direction, createdAt: direction })
+      .project<RecordRow>({ _id: 0 })
+      .toArray();
 
     const q = opts.query?.trim().toLowerCase() ?? '';
     const hosp = opts.hospital?.trim().toLowerCase() ?? '';
     const doc = opts.doctor?.trim().toLowerCase() ?? '';
 
-    return rows.map(mapRecord).filter((rec) => {
-      if (opts.category && opts.category !== 'all' && rec.category !== opts.category) {
+    return rows.map(mapRecord).filter((record) => {
+      if (opts.category && opts.category !== 'all' && record.category !== opts.category) {
         return false;
       }
-      if (hosp && !rec.hospital.toLowerCase().includes(hosp)) return false;
-      if (doc && !rec.doctor.toLowerCase().includes(doc)) return false;
+      if (hosp && !record.hospital.toLowerCase().includes(hosp)) return false;
+      if (doc && !record.doctor.toLowerCase().includes(doc)) return false;
       if (q) {
-        const hay = `${rec.title} ${rec.hospital} ${rec.doctor} ${rec.summary} ${rec.id}`.toLowerCase();
+        const hay = `${record.title} ${record.hospital} ${record.doctor} ${record.summary} ${record.id}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }
 
-  findById(id: string): MedicalRecord | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM medical_records WHERE id = ? AND deletedAt IS NULL')
-      .get(id) as RecordRow | undefined;
+  async findById(id: string): Promise<MedicalRecord | null> {
+    const row = await this.records.findOne(
+      { id, deletedAt: null },
+      this.client.options()
+    );
     return row ? mapRecord(row) : null;
   }
 
-  create(record: MedicalRecord): MedicalRecord {
+  async create(record: MedicalRecord): Promise<MedicalRecord> {
     const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO medical_records (id, patientMuhid, category, icon, title, dateDisplay, isoDate, hospital, tenantId, doctor, doctorLine, verificationStatus, summary, fileName, scanStatus, prescriptionId, version, deletedAt, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      )
-      .run(
-        record.id,
-        record.patientMuhid,
-        record.category,
-        record.icon,
-        record.title,
-        record.dateDisplay,
-        record.isoDate,
-        record.hospital,
-        record.tenantId,
-        record.doctor,
-        record.doctorLine,
-        record.verificationStatus,
-        record.summary,
-        record.fileName,
-        record.scanStatus,
-        record.prescriptionId ?? null,
-        record.version ?? 1,
-        now
-      );
+    await this.records.insertOne(
+      {
+        ...record,
+        patientMuhid: record.patientMuhid.toUpperCase(),
+        prescriptionId: record.prescriptionId,
+        version: record.version ?? 1,
+        deletedAt: null,
+        createdAt: now,
+      },
+      this.client.options()
+    );
     return record;
   }
 
-  updateScanAndVerificationStatus(
+  async updateScanAndVerificationStatus(
     id: string,
     verificationStatus: VerificationStatus,
     scanStatus: string
-  ): void {
-    this.client.db
-      .prepare(
-        `UPDATE medical_records SET verificationStatus = ?, scanStatus = ? WHERE id = ?`
-      )
-      .run(verificationStatus, scanStatus, id);
+  ): Promise<void> {
+    await this.records.updateOne(
+      { id },
+      { $set: { verificationStatus, scanStatus } },
+      this.client.options()
+    );
   }
 }

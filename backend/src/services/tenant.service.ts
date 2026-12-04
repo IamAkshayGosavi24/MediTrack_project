@@ -16,11 +16,13 @@ export class TenantService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  getHospitalOverview(tenantId: string) {
-    const hospital = this.tenantRepo.findHospitalByTenantId(tenantId);
+  async getHospitalOverview(tenantId: string) {
+    const hospital = await this.tenantRepo.findHospitalByTenantId(tenantId);
     if (!hospital) throw notFound('Hospital tenant not found');
-    const doctors = this.tenantRepo.listDoctorsByTenant(tenantId);
-    const sosEvents = this.sosRepo.listByTenant(tenantId);
+    const [doctors, sosEvents] = await Promise.all([
+      this.tenantRepo.listDoctorsByTenant(tenantId),
+      this.sosRepo.listByTenant(tenantId),
+    ]);
     const activeSosCount = sosEvents.filter((s) => s.status === 'Active').length;
     return {
       hospital,
@@ -34,7 +36,7 @@ export class TenantService {
     };
   }
 
-  inviteDoctor(
+  async inviteDoctor(
     tenantId: string,
     actorUserId: string,
     input: {
@@ -43,7 +45,7 @@ export class TenantService {
       department: unknown;
     }
   ) {
-    const hospital = this.tenantRepo.findHospitalByTenantId(tenantId);
+    const hospital = await this.tenantRepo.findHospitalByTenantId(tenantId);
     if (!hospital) throw notFound('Hospital tenant not found');
 
     const name = assertNonEmptyString(input.name, 'name', 2, 120);
@@ -55,7 +57,7 @@ export class TenantService {
     ).toUpperCase();
     const department = assertNonEmptyString(input.department, 'department', 2, 80);
 
-    const existing = this.tenantRepo.findDoctorByRegistration(registrationNumber);
+    const existing = await this.tenantRepo.findDoctorByRegistration(registrationNumber);
     if (existing) {
       throw conflict(
         `Clinician with registration ${registrationNumber} already exists`,
@@ -66,8 +68,8 @@ export class TenantService {
     const invitationExpiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
     const id = `DOC-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
 
-    return this.client.transaction(() => {
-      const doctor = this.tenantRepo.createInvitedDoctor({
+    return this.client.transaction(async () => {
+      const doctor = await this.tenantRepo.createInvitedDoctor({
         id,
         name,
         registrationNumber,
@@ -77,7 +79,7 @@ export class TenantService {
         invitationExpiresAt,
       });
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'DoctorInvited',
         actorTenant: `${tenantId} · ${registrationNumber}`,
         outcome: 'Logged',
@@ -85,7 +87,7 @@ export class TenantService {
         tenantId,
       });
 
-      this.outboxRepo.enqueue('DoctorInvited', {
+      await this.outboxRepo.enqueue('DoctorInvited', {
         doctorId: doctor.id,
         tenantId,
         registrationNumber,

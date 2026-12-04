@@ -5,15 +5,15 @@ import { unauthorized } from '../utils/errors';
 export class AdminController {
   constructor(private readonly adminService: AdminService) {}
 
-  getOverview = (req: Request, res: Response): void => {
+  getOverview = async (req: Request, res: Response): Promise<void> => {
     const outcome = typeof req.query.outcome === 'string' ? req.query.outcome : undefined;
-    const data = this.adminService.getOverview(outcome);
+    const data = await this.adminService.getOverview(outcome);
     res.status(200).json({ success: true, data });
   };
 
-  setHospitalStatus = (req: Request, res: Response): void => {
+  setHospitalStatus = async (req: Request, res: Response): Promise<void> => {
     if (!req.user) throw unauthorized();
-    const hospital = this.adminService.setHospitalStatus(
+    const hospital = await this.adminService.setHospitalStatus(
       String(req.params.hospitalId),
       req.user.sub,
       req.body?.status
@@ -21,9 +21,9 @@ export class AdminController {
     res.status(200).json({ success: true, data: { hospital } });
   };
 
-  setDoctorStatus = (req: Request, res: Response): void => {
+  setDoctorStatus = async (req: Request, res: Response): Promise<void> => {
     if (!req.user) throw unauthorized();
-    const doctor = this.adminService.setDoctorStatus(
+    const doctor = await this.adminService.setDoctorStatus(
       String(req.params.doctorId),
       req.user.sub,
       req.body?.status
@@ -31,10 +31,13 @@ export class AdminController {
     res.status(200).json({ success: true, data: { doctor } });
   };
 
-  getAuditLogs = (req: Request, res: Response): void => {
+  getAuditLogs = async (req: Request, res: Response): Promise<void> => {
     const outcome = typeof req.query.outcome === 'string' ? req.query.outcome : undefined;
     const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
-    const data = this.adminService.getAuditLogs(outcome, Number.isNaN(limit) ? 100 : limit);
+    const data = await this.adminService.getAuditLogs(
+      outcome,
+      Number.isNaN(limit) ? 100 : limit
+    );
     res.status(200).json({ success: true, data });
   };
 }

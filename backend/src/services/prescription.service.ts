@@ -49,11 +49,11 @@ export class PrescriptionService {
     private readonly outboxRepo: OutboxRepository
   ) {}
 
-  listForPatient(patientMuhid: string): Prescription[] {
+  async listForPatient(patientMuhid: string): Promise<Prescription[]> {
     return this.rxRepo.listByPatient(patientMuhid);
   }
 
-  createPrescription(
+  async createPrescription(
     doctorUser: AccessTokenPayload,
     input: {
       patientMuhid: unknown;
@@ -63,32 +63,32 @@ export class PrescriptionService {
       clinicalNotes?: unknown;
       idempotencyKey?: string;
     }
-  ): { prescription: Prescription; timelineRecords: MedicalRecord[] } {
+  ): Promise<{ prescription: Prescription; timelineRecords: MedicalRecord[] }> {
     if (!doctorUser.tenantId || !doctorUser.doctorId) {
       throw forbidden('Verified doctor tenant membership required');
     }
 
     if (input.idempotencyKey) {
-      const existing = this.rxRepo.findByIdempotencyKey(input.idempotencyKey);
+      const existing = await this.rxRepo.findByIdempotencyKey(input.idempotencyKey);
       if (existing) {
         return { prescription: existing, timelineRecords: [] };
       }
     }
 
     const muhid = assertMuhid(input.patientMuhid, 'patientMuhid');
-    const patient = this.patientRepo.findByMuhid(muhid);
+    const patient = await this.patientRepo.findByMuhid(muhid);
     if (!patient) throw notFound(`Patient ${muhid} not found`);
 
     // Enforce active non-record-scoped consent covering prescriptions or consultations
     const activeConsent =
-      this.consentService.evaluateDoctorAccess(patient.muhid, doctorUser.tenantId, {
+      await this.consentService.evaluateDoctorAccess(patient.muhid, doctorUser.tenantId, {
         category: 'prescription',
       }) ??
-      this.consentService.evaluateDoctorAccess(patient.muhid, doctorUser.tenantId, {
+      await this.consentService.evaluateDoctorAccess(patient.muhid, doctorUser.tenantId, {
         category: 'consultation',
       });
     if (!activeConsent) {
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'PrescriptionWriteBlockedNoConsent',
         actorTenant: `${doctorUser.tenantId} → ${patient.muhid}`,
         outcome: 'Blocked',
@@ -111,8 +111,10 @@ export class PrescriptionService {
     const clinicalNotes =
       typeof input.clinicalNotes === 'string' ? input.clinicalNotes.trim().slice(0, 1000) : '';
 
-    const doctor = this.tenantRepo.findDoctorById(doctorUser.doctorId);
-    const hospital = this.tenantRepo.findHospitalByTenantId(doctorUser.tenantId);
+    const [doctor, hospital] = await Promise.all([
+      this.tenantRepo.findDoctorById(doctorUser.doctorId),
+      this.tenantRepo.findHospitalByTenantId(doctorUser.tenantId),
+    ]);
     if (!doctor || !hospital) {
       throw forbidden('Doctor or hospital tenant record missing');
     }
@@ -129,8 +131,8 @@ export class PrescriptionService {
       .map((m) => `${m.name} ${m.dosage}: ${m.frequency} for ${m.duration}`)
       .join('. ');
 
-    return this.client.transaction(() => {
-      const prescription = this.rxRepo.createWithVersion(
+    return this.client.transaction(async () => {
+      const prescription = await this.rxRepo.createWithVersion(
         {
           id: rxId,
           patientMuhid: patient.muhid,
@@ -196,11 +198,11 @@ export class PrescriptionService {
         version: 1,
       };
 
-      this.recordRepo.create(rxRecord);
-      this.recordRepo.create(consultRecord);
-      this.tenantRepo.incrementVerifiedRecordsCount(hospital.tenantId, 2);
+      await this.recordRepo.create(rxRecord);
+      await this.recordRepo.create(consultRecord);
+      await this.tenantRepo.incrementVerifiedRecordsCount(hospital.tenantId, 2);
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'PrescriptionCreated',
         actorTenant: `${hospital.tenantId} → ${patient.muhid} (${rxId})`,
         outcome: 'Allowed',
@@ -209,7 +211,7 @@ export class PrescriptionService {
         patientMuhid: patient.muhid,
       });
 
-      this.outboxRepo.enqueue('PrescriptionCreated', {
+      await this.outboxRepo.enqueue('PrescriptionCreated', {
         prescriptionId: rxId,
         patientMuhid: patient.muhid,
         tenantId: hospital.tenantId,
@@ -222,7 +224,7 @@ export class PrescriptionService {
     });
   }
 
-  correctPrescription(
+  async correctPrescription(
     doctorUser: AccessTokenPayload,
     prescriptionId: string,
     input: {
@@ -232,22 +234,22 @@ export class PrescriptionService {
       clinicalNotes?: unknown;
       correctionNote: unknown;
     }
-  ): Prescription {
+  ): Promise<Prescription> {
     if (!doctorUser.tenantId || !doctorUser.doctorId) {
       throw forbidden('Verified doctor tenant membership required');
     }
 
-    const existing = this.rxRepo.findById(prescriptionId);
+    const existing = await this.rxRepo.findById(prescriptionId);
     if (!existing) throw notFound('Prescription not found');
     if (existing.tenantId !== doctorUser.tenantId) {
       throw forbidden('Cannot correct a prescription from another hospital tenant');
     }
 
     const activeConsent =
-      this.consentService.evaluateDoctorAccess(existing.patientMuhid, doctorUser.tenantId, {
+      await this.consentService.evaluateDoctorAccess(existing.patientMuhid, doctorUser.tenantId, {
         category: 'prescription',
       }) ??
-      this.consentService.evaluateDoctorAccess(existing.patientMuhid, doctorUser.tenantId, {
+      await this.consentService.evaluateDoctorAccess(existing.patientMuhid, doctorUser.tenantId, {
         category: 'consultation',
       });
     if (!activeConsent) {
@@ -270,11 +272,11 @@ export class PrescriptionService {
         ? input.clinicalNotes.trim().slice(0, 1000)
         : existing.clinicalNotes;
 
-    const doctor = this.tenantRepo.findDoctorById(doctorUser.doctorId);
+    const doctor = await this.tenantRepo.findDoctorById(doctorUser.doctorId);
     const nextVersion = existing.version + 1;
 
-    return this.client.transaction(() => {
-      const updated = this.rxRepo.appendCorrectionVersion(existing.id, {
+    return this.client.transaction(async () => {
+      const updated = await this.rxRepo.appendCorrectionVersion(existing.id, {
         diagnosis,
         followUpDate,
         clinicalNotes,
@@ -288,7 +290,7 @@ export class PrescriptionService {
         },
       });
 
-      this.auditRepo.append({
+      await this.auditRepo.append({
         event: 'PrescriptionCorrected',
         actorTenant: `${doctorUser.tenantId} → ${existing.patientMuhid} (${existing.id} v${nextVersion})`,
         outcome: 'Allowed',

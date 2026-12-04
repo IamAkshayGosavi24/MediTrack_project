@@ -1,94 +1,62 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
-import { ReportCategory, VerificationStatus } from '../constants/domain';
+import { VerificationStatus } from '../constants/domain';
 import { MedicalReportInternal } from '../types';
 
-interface ReportRow {
-  id: string;
-  patientMuhid: string;
-  fileName: string;
-  mimeType: string;
-  category: ReportCategory;
-  facility: string;
-  dateDisplay: string;
-  verificationStatus: VerificationStatus;
-  scanStatus: string;
-  fileSize: string;
-  summary: string;
-  linkedRecordId: string;
-  storageKey: string | null;
-  encryptionIv: string | null;
-  encryptionTag: string | null;
-  sha256: string | null;
-  deletedAt: string | null;
-  createdAt: string;
-}
+interface ReportRow extends Document, MedicalReportInternal {}
 
 export class ReportRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly reports: Collection<ReportRow>;
 
-  listByPatient(patientMuhid: string): MedicalReportInternal[] {
-    return this.client.db
-      .prepare(
-        `SELECT * FROM medical_reports
-         WHERE upper(patientMuhid) = upper(?) AND deletedAt IS NULL
-         ORDER BY createdAt DESC`
-      )
-      .all(patientMuhid) as unknown as MedicalReportInternal[];
+  constructor(private readonly client: DatabaseClient) {
+    this.reports = client.collection<ReportRow>('medical_reports');
   }
 
-  findById(id: string): MedicalReportInternal | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM medical_reports WHERE id = ? AND deletedAt IS NULL')
-      .get(id) as ReportRow | undefined;
-    return row ?? null;
+  async listByPatient(patientMuhid: string): Promise<MedicalReportInternal[]> {
+    return this.reports
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase(), deletedAt: null },
+        this.client.options()
+      )
+      .sort({ createdAt: -1 })
+      .project<ReportRow>({ _id: 0 })
+      .toArray();
   }
 
-  findByIdOrLinkedRecordId(idOrRecordId: string): MedicalReportInternal | null {
-    const row = this.client.db
-      .prepare(
-        'SELECT * FROM medical_reports WHERE (id = ? OR linkedRecordId = ?) AND deletedAt IS NULL LIMIT 1'
-      )
-      .get(idOrRecordId, idOrRecordId) as ReportRow | undefined;
-    return row ?? null;
+  async findById(id: string): Promise<MedicalReportInternal | null> {
+    return this.reports.findOne(
+      { id, deletedAt: null },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
   }
 
-  create(report: MedicalReportInternal): MedicalReportInternal {
-    this.client.db
-      .prepare(
-        `INSERT INTO medical_reports (id, patientMuhid, fileName, mimeType, category, facility, dateDisplay, verificationStatus, scanStatus, fileSize, summary, linkedRecordId, storageKey, encryptionIv, encryptionTag, sha256, deletedAt, createdAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
-      )
-      .run(
-        report.id,
-        report.patientMuhid,
-        report.fileName,
-        report.mimeType ?? 'application/pdf',
-        report.category,
-        report.facility,
-        report.dateDisplay,
-        report.verificationStatus,
-        report.scanStatus,
-        report.fileSize,
-        report.summary,
-        report.linkedRecordId,
-        report.storageKey,
-        report.encryptionIv,
-        report.encryptionTag,
-        report.sha256,
-        report.createdAt
-      );
+  async findByIdOrLinkedRecordId(idOrRecordId: string): Promise<MedicalReportInternal | null> {
+    return this.reports.findOne(
+      {
+        $or: [{ id: idOrRecordId }, { linkedRecordId: idOrRecordId }],
+        deletedAt: null,
+      },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
+  }
+
+  async create(report: MedicalReportInternal): Promise<MedicalReportInternal> {
+    await this.reports.insertOne(
+      { ...report, patientMuhid: report.patientMuhid.toUpperCase() },
+      this.client.options()
+    );
     return report;
   }
 
-  updateScanOutcome(
+  async updateScanOutcome(
     id: string,
     verificationStatus: VerificationStatus,
     scanStatus: string
-  ): void {
-    this.client.db
-      .prepare(
-        `UPDATE medical_reports SET verificationStatus = ?, scanStatus = ? WHERE id = ?`
-      )
-      .run(verificationStatus, scanStatus, id);
+  ): Promise<void> {
+    await this.reports.updateOne(
+      { id },
+      { $set: { verificationStatus, scanStatus } },
+      this.client.options()
+    );
   }
 }

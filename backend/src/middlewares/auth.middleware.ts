@@ -28,48 +28,50 @@ export function createAuthMiddleware(
   tenantRepo: TenantRepository
 ) {
   const authenticate = (req: Request, _res: Response, next: NextFunction): void => {
-    const token = extractBearerToken(req);
-    if (!token) {
-      next(unauthorized('Missing Bearer access token'));
-      return;
-    }
-    const payload = verifyJwt<AccessTokenPayload>(token, config.jwtAccessSecret);
-    if (!payload) {
-      next(unauthorized('Invalid or expired access token'));
-      return;
-    }
-
-    const user = userRepo.findById(payload.sub);
-    if (!user) {
-      next(unauthorized('Authenticated user no longer exists'));
-      return;
-    }
-    if (user.status !== 'Active') {
-      next(forbidden('User account is suspended', 'ACCOUNT_SUSPENDED'));
-      return;
-    }
-
-    if ((user.role === 'doctor' || user.role === 'hospital') && user.tenantId) {
-      const hospital = tenantRepo.findHospitalByTenantId(user.tenantId);
-      if (!hospital || hospital.status !== 'Active') {
-        next(
-          forbidden(
-            'Hospital tenant is not active for this session',
-            'TENANT_NOT_ACTIVE'
-          )
-        );
+    void (async () => {
+      const token = extractBearerToken(req);
+      if (!token) {
+        next(unauthorized('Missing Bearer access token'));
         return;
       }
-    }
+      const payload = verifyJwt<AccessTokenPayload>(token, config.jwtAccessSecret);
+      if (!payload) {
+        next(unauthorized('Invalid or expired access token'));
+        return;
+      }
 
-    req.user = {
-      ...payload,
-      role: user.role,
-      tenantId: user.tenantId,
-      muhid: user.patientMuhid,
-      doctorId: user.doctorId,
-    };
-    next();
+      const user = await userRepo.findById(payload.sub);
+      if (!user) {
+        next(unauthorized('Authenticated user no longer exists'));
+        return;
+      }
+      if (user.status !== 'Active') {
+        next(forbidden('User account is suspended', 'ACCOUNT_SUSPENDED'));
+        return;
+      }
+
+      if ((user.role === 'doctor' || user.role === 'hospital') && user.tenantId) {
+        const hospital = await tenantRepo.findHospitalByTenantId(user.tenantId);
+        if (!hospital || hospital.status !== 'Active') {
+          next(
+            forbidden(
+              'Hospital tenant is not active for this session',
+              'TENANT_NOT_ACTIVE'
+            )
+          );
+          return;
+        }
+      }
+
+      req.user = {
+        ...payload,
+        role: user.role,
+        tenantId: user.tenantId,
+        muhid: user.patientMuhid,
+        doctorId: user.doctorId,
+      };
+      next();
+    })().catch(next);
   };
 
   const authorizeRoles = (...allowedRoles: PortalRole[]) => {
@@ -91,21 +93,23 @@ export function createAuthMiddleware(
     _res: Response,
     next: NextFunction
   ): void => {
-    if (!req.user || req.user.role !== 'doctor' || !req.user.doctorId || !req.user.tenantId) {
-      next(forbidden('Verified clinician membership required'));
-      return;
-    }
-    const doc = tenantRepo.findDoctorById(req.user.doctorId);
-    if (!doc || doc.tenantId !== req.user.tenantId || doc.status !== 'Active') {
-      next(
-        forbidden(
-          'Clinician credentials must be verified and Active to access patient workflows',
-          'DOCTOR_NOT_VERIFIED'
-        )
-      );
-      return;
-    }
-    next();
+    void (async () => {
+      if (!req.user || req.user.role !== 'doctor' || !req.user.doctorId || !req.user.tenantId) {
+        next(forbidden('Verified clinician membership required'));
+        return;
+      }
+      const doc = await tenantRepo.findDoctorById(req.user.doctorId);
+      if (!doc || doc.tenantId !== req.user.tenantId || doc.status !== 'Active') {
+        next(
+          forbidden(
+            'Clinician credentials must be verified and Active to access patient workflows',
+            'DOCTOR_NOT_VERIFIED'
+          )
+        );
+        return;
+      }
+      next();
+    })().catch(next);
   };
 
   return { authenticate, authorizeRoles, requireActiveVerifiedDoctor };

@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
+import { Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { PortalRole } from '../constants/domain';
 import { AuthUser, UserRecord } from '../types';
 
-interface UserRow {
+interface UserRow extends Document {
   id: string;
   email: string;
   passwordHash: string;
@@ -13,15 +14,16 @@ interface UserRow {
   patientMuhid: string | null;
   doctorId: string | null;
   mfaSecret: string | null;
-  mfaEnabled: number;
+  mfaEnabled: boolean | number;
   status: 'Active' | 'Suspended';
   createdAt: string;
   updatedAt: string;
 }
 
 function mapUser(row: UserRow): UserRecord {
+  const { _id: _ignored, ...user } = row;
   return {
-    ...row,
+    ...user,
     mfaEnabled: Boolean(row.mfaEnabled),
   };
 }
@@ -41,89 +43,119 @@ export function toPublicUser(user: UserRecord): AuthUser {
 }
 
 export class UserRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly users;
+  private readonly sessions;
 
-  findById(id: string): UserRecord | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM users WHERE id = ?')
-      .get(id) as UserRow | undefined;
+  constructor(private readonly client: DatabaseClient) {
+    this.users = client.collection<UserRow>('users');
+    this.sessions = client.collection<Document & {
+      id: string;
+      userId: string;
+      tokenHash: string;
+      expiresAt: string;
+      revokedAt: string | null;
+      createdAt: string;
+    }>('sessions');
+  }
+
+  async findById(id: string): Promise<UserRecord | null> {
+    const row = await this.users.findOne({ id }, this.client.options());
     return row ? mapUser(row) : null;
   }
 
-  findByEmailAndRole(email: string, role: PortalRole): UserRecord | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM users WHERE lower(email) = lower(?) AND role = ?')
-      .get(email.trim(), role) as UserRow | undefined;
+  async findByEmailAndRole(email: string, role: PortalRole): Promise<UserRecord | null> {
+    const row = await this.users.findOne(
+      { email: email.trim().toLowerCase(), role },
+      this.client.options()
+    );
     return row ? mapUser(row) : null;
   }
 
-  findByEmail(email: string): UserRecord | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM users WHERE lower(email) = lower(?)')
-      .get(email.trim()) as UserRow | undefined;
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    const row = await this.users.findOne(
+      { email: email.trim().toLowerCase() },
+      this.client.options()
+    );
     return row ? mapUser(row) : null;
   }
 
-  findPatientUserByMuhid(muhid: string): UserRecord | null {
-    const row = this.client.db
-      .prepare("SELECT * FROM users WHERE upper(patientMuhid) = upper(?) AND role = 'patient'")
-      .get(muhid.trim()) as UserRow | undefined;
+  async findPatientUserByMuhid(muhid: string): Promise<UserRecord | null> {
+    const row = await this.users.findOne(
+      { patientMuhid: muhid.trim().toUpperCase(), role: 'patient' },
+      this.client.options()
+    );
     return row ? mapUser(row) : null;
   }
 
-  createPatientUser(input: {
+  async createPatientUser(input: {
     email: string;
     passwordHash: string;
     name: string;
     patientMuhid: string;
-  }): UserRecord {
+  }): Promise<UserRecord> {
     const now = new Date().toISOString();
     const id = `USR-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-    this.client.db
-      .prepare(
-        `INSERT INTO users (id, email, passwordHash, name, role, tenantId, patientMuhid, doctorId, mfaSecret, mfaEnabled, status, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, 'patient', NULL, ?, NULL, NULL, 0, 'Active', ?, ?)`
-      )
-      .run(id, input.email.toLowerCase(), input.passwordHash, input.name, input.patientMuhid, now, now);
-
-    return this.findById(id)!;
+    const user: UserRow = {
+      id,
+      email: input.email.toLowerCase(),
+      passwordHash: input.passwordHash,
+      name: input.name,
+      role: 'patient',
+      tenantId: null,
+      patientMuhid: input.patientMuhid,
+      doctorId: null,
+      mfaSecret: null,
+      mfaEnabled: false,
+      status: 'Active',
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.users.insertOne(user, this.client.options());
+    return mapUser(user);
   }
 
-  createRefreshSession(userId: string, tokenHash: string, expiresAtIso: string): string {
+  async createRefreshSession(
+    userId: string,
+    tokenHash: string,
+    expiresAtIso: string
+  ): Promise<string> {
     const id = `SES-${crypto.randomUUID()}`;
-    this.client.db
-      .prepare(
-        `INSERT INTO sessions (id, userId, tokenHash, expiresAt, revokedAt, createdAt)
-         VALUES (?, ?, ?, ?, NULL, ?)`
-      )
-      .run(id, userId, tokenHash, expiresAtIso, new Date().toISOString());
+    await this.sessions.insertOne(
+      {
+        id,
+        userId,
+        tokenHash,
+        expiresAt: expiresAtIso,
+        revokedAt: null,
+        createdAt: new Date().toISOString(),
+      },
+      this.client.options()
+    );
     return id;
   }
 
-  findActiveSessionByTokenHash(
+  async findActiveSessionByTokenHash(
     tokenHash: string
-  ): { id: string; userId: string; expiresAt: string } | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, userId, expiresAt, revokedAt FROM sessions WHERE tokenHash = ?`
-      )
-      .get(tokenHash) as
-      | { id: string; userId: string; expiresAt: string; revokedAt: string | null }
-      | undefined;
+  ): Promise<{ id: string; userId: string; expiresAt: string } | null> {
+    const row = await this.sessions.findOne({ tokenHash }, this.client.options());
     if (!row || row.revokedAt) return null;
     if (new Date(row.expiresAt).getTime() <= Date.now()) return null;
     return { id: row.id, userId: row.userId, expiresAt: row.expiresAt };
   }
 
-  revokeSession(sessionId: string): void {
-    this.client.db
-      .prepare('UPDATE sessions SET revokedAt = ? WHERE id = ?')
-      .run(new Date().toISOString(), sessionId);
+  async revokeSession(sessionId: string): Promise<void> {
+    await this.sessions.updateOne(
+      { id: sessionId },
+      { $set: { revokedAt: new Date().toISOString() } },
+      this.client.options()
+    );
   }
 
-  revokeSessionByTokenHash(tokenHash: string): void {
-    this.client.db
-      .prepare('UPDATE sessions SET revokedAt = ? WHERE tokenHash = ? AND revokedAt IS NULL')
-      .run(new Date().toISOString(), tokenHash);
+  async revokeSessionByTokenHash(tokenHash: string): Promise<void> {
+    await this.sessions.updateOne(
+      { tokenHash, revokedAt: null },
+      { $set: { revokedAt: new Date().toISOString() } },
+      this.client.options()
+    );
   }
 }

@@ -1,3 +1,4 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import {
   ConsentGrantStatus,
@@ -6,7 +7,7 @@ import {
 } from '../constants/domain';
 import { ConsentGrant, ConsentRequest } from '../types';
 
-interface ConsentRequestRow {
+interface ConsentRequestRow extends Document {
   id: string;
   patientMuhid: string;
   doctorId: string | null;
@@ -18,9 +19,11 @@ interface ConsentRequestRow {
   scopeLabel: string;
   allowedCategoriesJson: string;
   status: ConsentRequestStatus;
+  createdAt: string;
+  updatedAt: string;
 }
 
-interface ConsentGrantRow {
+interface ConsentGrantRow extends Document {
   id: string;
   patientMuhid: string;
   recipientLabel: string;
@@ -31,6 +34,8 @@ interface ConsentGrantRow {
   expiresAtIso: string;
   status: ConsentGrantStatus;
   recordId: string | null;
+  createdAt: string;
+  revokedAt: string | null;
 }
 
 function mapRequest(row: ConsentRequestRow): ConsentRequest {
@@ -65,142 +70,151 @@ function mapGrant(row: ConsentGrantRow): ConsentGrant {
 }
 
 export class ConsentRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly requests: Collection<ConsentRequestRow>;
+  private readonly grants: Collection<ConsentGrantRow>;
 
-  expireStaleGrants(): void {
-    this.client.db
-      .prepare(
-        `UPDATE consent_grants SET status = 'Expired'
-         WHERE status = 'Active' AND expiresAtIso <= ?`
-      )
-      .run(new Date().toISOString());
+  constructor(private readonly client: DatabaseClient) {
+    this.requests = client.collection<ConsentRequestRow>('consent_requests');
+    this.grants = client.collection<ConsentGrantRow>('consent_grants');
   }
 
-  listRequestsForPatient(patientMuhid: string): ConsentRequest[] {
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM consent_requests WHERE upper(patientMuhid) = upper(?) ORDER BY createdAt DESC`
+  async expireStaleGrants(): Promise<void> {
+    await this.grants.updateMany(
+      { status: 'Active', expiresAtIso: { $lte: new Date().toISOString() } },
+      { $set: { status: 'Expired' } },
+      this.client.options()
+    );
+  }
+
+  async listRequestsForPatient(patientMuhid: string): Promise<ConsentRequest[]> {
+    const rows = await this.requests
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase() },
+        this.client.options()
       )
-      .all(patientMuhid) as unknown as ConsentRequestRow[];
+      .sort({ createdAt: -1 })
+      .toArray();
     return rows.map(mapRequest);
   }
 
-  findRequestById(id: string): ConsentRequest | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM consent_requests WHERE id = ?')
-      .get(id) as ConsentRequestRow | undefined;
+  async findRequestById(id: string): Promise<ConsentRequest | null> {
+    const row = await this.requests.findOne({ id }, this.client.options());
     return row ? mapRequest(row) : null;
   }
 
-  findPendingRequestForTenant(patientMuhid: string, tenantId: string): ConsentRequest | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT * FROM consent_requests
-         WHERE upper(patientMuhid) = upper(?) AND tenantId = ? AND status = 'Pending'
-         LIMIT 1`
-      )
-      .get(patientMuhid, tenantId) as ConsentRequestRow | undefined;
+  async findPendingRequestForTenant(
+    patientMuhid: string,
+    tenantId: string
+  ): Promise<ConsentRequest | null> {
+    const row = await this.requests.findOne(
+      {
+        patientMuhid: patientMuhid.trim().toUpperCase(),
+        tenantId,
+        status: 'Pending',
+      },
+      this.client.options()
+    );
     return row ? mapRequest(row) : null;
   }
 
-  createRequest(req: ConsentRequest): ConsentRequest {
+  async createRequest(req: ConsentRequest): Promise<ConsentRequest> {
     const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO consent_requests (id, patientMuhid, doctorId, doctorName, specialty, hospital, tenantId, windowLabel, scopeLabel, allowedCategoriesJson, status, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        req.id,
-        req.patientMuhid,
-        req.doctorId ?? null,
-        req.doctorName,
-        req.specialty,
-        req.hospital,
-        req.tenantId,
-        req.windowLabel,
-        req.scopeLabel,
-        JSON.stringify(req.allowedCategories),
-        req.status,
-        now,
-        now
-      );
+    await this.requests.insertOne(
+      {
+        ...req,
+        patientMuhid: req.patientMuhid.toUpperCase(),
+        doctorId: req.doctorId ?? null,
+        allowedCategoriesJson: JSON.stringify(req.allowedCategories),
+        createdAt: now,
+        updatedAt: now,
+      },
+      this.client.options()
+    );
     return req;
   }
 
-  updateRequestStatus(id: string, status: ConsentRequestStatus): ConsentRequest | null {
-    this.client.db
-      .prepare('UPDATE consent_requests SET status = ?, updatedAt = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
+  async updateRequestStatus(
+    id: string,
+    status: ConsentRequestStatus
+  ): Promise<ConsentRequest | null> {
+    await this.requests.updateOne(
+      { id },
+      { $set: { status, updatedAt: new Date().toISOString() } },
+      this.client.options()
+    );
     return this.findRequestById(id);
   }
 
-  listGrantsForPatient(patientMuhid: string): ConsentGrant[] {
-    this.expireStaleGrants();
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM consent_grants WHERE upper(patientMuhid) = upper(?) ORDER BY createdAt DESC`
+  async listGrantsForPatient(patientMuhid: string): Promise<ConsentGrant[]> {
+    await this.expireStaleGrants();
+    const rows = await this.grants
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase() },
+        this.client.options()
       )
-      .all(patientMuhid) as unknown as ConsentGrantRow[];
+      .sort({ createdAt: -1 })
+      .toArray();
     return rows.map(mapGrant);
   }
 
-  findGrantById(id: string): ConsentGrant | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM consent_grants WHERE id = ?')
-      .get(id) as ConsentGrantRow | undefined;
+  async findGrantById(id: string): Promise<ConsentGrant | null> {
+    const row = await this.grants.findOne({ id }, this.client.options());
     return row ? mapGrant(row) : null;
   }
 
-  findActiveGrantsForTenant(patientMuhid: string, tenantId: string): ConsentGrant[] {
-    this.expireStaleGrants();
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM consent_grants
-         WHERE upper(patientMuhid) = upper(?) AND tenantId = ? AND status = 'Active' AND expiresAtIso > ?
-         ORDER BY createdAt DESC`
+  async findActiveGrantsForTenant(
+    patientMuhid: string,
+    tenantId: string
+  ): Promise<ConsentGrant[]> {
+    await this.expireStaleGrants();
+    const rows = await this.grants
+      .find(
+        {
+          patientMuhid: patientMuhid.trim().toUpperCase(),
+          tenantId,
+          status: 'Active',
+          expiresAtIso: { $gt: new Date().toISOString() },
+        },
+        this.client.options()
       )
-      .all(patientMuhid, tenantId, new Date().toISOString()) as unknown as ConsentGrantRow[];
+      .sort({ createdAt: -1 })
+      .toArray();
     return rows.map(mapGrant);
   }
 
-  createGrant(grant: ConsentGrant & { expiresAtIso: string }): ConsentGrant {
-    const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO consent_grants (id, patientMuhid, recipientLabel, tenantId, scopeLabel, allowedCategoriesJson, expiryDisplay, expiresAtIso, status, recordId, createdAt, revokedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-      )
-      .run(
-        grant.id,
-        grant.patientMuhid,
-        grant.recipientLabel,
-        grant.tenantId,
-        grant.scopeLabel,
-        JSON.stringify(grant.allowedCategories),
-        grant.expiryDisplay,
-        grant.expiresAtIso,
-        grant.status,
-        grant.recordId ?? null,
-        now
-      );
+  async createGrant(grant: ConsentGrant & { expiresAtIso: string }): Promise<ConsentGrant> {
+    await this.grants.insertOne(
+      {
+        ...grant,
+        patientMuhid: grant.patientMuhid.toUpperCase(),
+        allowedCategoriesJson: JSON.stringify(grant.allowedCategories),
+        recordId: grant.recordId ?? null,
+        createdAt: new Date().toISOString(),
+        revokedAt: null,
+      },
+      this.client.options()
+    );
     return grant;
   }
 
-  revokeGrant(id: string): ConsentGrant | null {
-    this.client.db
-      .prepare(`UPDATE consent_grants SET status = 'Revoked', revokedAt = ? WHERE id = ?`)
-      .run(new Date().toISOString(), id);
+  async revokeGrant(id: string): Promise<ConsentGrant | null> {
+    await this.grants.updateOne(
+      { id },
+      { $set: { status: 'Revoked', revokedAt: new Date().toISOString() } },
+      this.client.options()
+    );
     return this.findGrantById(id);
   }
 
-  revokeAllActiveForPatient(patientMuhid: string): number {
-    const result = this.client.db
-      .prepare(
-        `UPDATE consent_grants SET status = 'Revoked', revokedAt = ?
-         WHERE upper(patientMuhid) = upper(?) AND status = 'Active'`
-      )
-      .run(new Date().toISOString(), patientMuhid);
-    return Number(result.changes);
+  async revokeAllActiveForPatient(patientMuhid: string): Promise<number> {
+    const result = await this.grants.updateMany(
+      {
+        patientMuhid: patientMuhid.trim().toUpperCase(),
+        status: 'Active',
+      },
+      { $set: { status: 'Revoked', revokedAt: new Date().toISOString() } },
+      this.client.options()
+    );
+    return result.modifiedCount;
   }
 }

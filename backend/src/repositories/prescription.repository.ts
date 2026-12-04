@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import {
   Prescription,
@@ -6,7 +7,7 @@ import {
   PrescriptionVersionEntry,
 } from '../types';
 
-interface PrescriptionRow {
+interface PrescriptionRow extends Document {
   id: string;
   patientMuhid: string;
   title: string;
@@ -27,16 +28,29 @@ interface PrescriptionRow {
   updatedAt: string;
 }
 
-export class PrescriptionRepository {
-  constructor(private readonly client: DatabaseClient) {}
+interface VersionRow extends Document, PrescriptionVersionEntry {
+  id: string;
+  prescriptionId: string;
+  snapshotJson: string;
+}
 
-  private hydrate(row: PrescriptionRow): Prescription {
-    const versions = this.client.db
-      .prepare(
-        `SELECT version, updatedAt, updatedBy, note
-         FROM prescription_versions WHERE prescriptionId = ? ORDER BY version ASC`
+export class PrescriptionRepository {
+  private readonly prescriptions: Collection<PrescriptionRow>;
+  private readonly versions: Collection<VersionRow>;
+
+  constructor(private readonly client: DatabaseClient) {
+    this.prescriptions = client.collection<PrescriptionRow>('prescriptions');
+    this.versions = client.collection<VersionRow>('prescription_versions');
+  }
+
+  private async hydrate(row: PrescriptionRow): Promise<Prescription> {
+    const versions = await this.versions
+      .find(
+        { prescriptionId: row.id },
+        { ...this.client.options(), projection: { _id: 0, version: 1, updatedAt: 1, updatedBy: 1, note: 1 } }
       )
-      .all(row.id) as unknown as PrescriptionVersionEntry[];
+      .sort({ version: 1 })
+      .toArray();
 
     return {
       id: row.id,
@@ -54,89 +68,84 @@ export class PrescriptionRepository {
       diagnosis: row.diagnosis,
       clinicalNotes: row.clinicalNotes,
       medicines: JSON.parse(row.medicinesJson) as PrescriptionMedicine[],
-      versionHistory: versions,
+      versionHistory: versions.map(({ version, updatedAt, updatedBy, note }) => ({
+        version,
+        updatedAt,
+        updatedBy,
+        note,
+      })),
     };
   }
 
-  listByPatient(patientMuhid: string): Prescription[] {
-    const rows = this.client.db
-      .prepare(
-        `SELECT * FROM prescriptions WHERE upper(patientMuhid) = upper(?) ORDER BY createdAt DESC`
+  async listByPatient(patientMuhid: string): Promise<Prescription[]> {
+    const rows = await this.prescriptions
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase() },
+        this.client.options()
       )
-      .all(patientMuhid) as unknown as PrescriptionRow[];
-    return rows.map((r) => this.hydrate(r));
+      .sort({ createdAt: -1 })
+      .toArray();
+    return Promise.all(rows.map((row) => this.hydrate(row)));
   }
 
-  findById(id: string): Prescription | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM prescriptions WHERE id = ?')
-      .get(id) as PrescriptionRow | undefined;
+  async findById(id: string): Promise<Prescription | null> {
+    const row = await this.prescriptions.findOne({ id }, this.client.options());
     return row ? this.hydrate(row) : null;
   }
 
-  findByIdempotencyKey(key: string): Prescription | null {
-    const row = this.client.db
-      .prepare('SELECT * FROM prescriptions WHERE idempotencyKey = ?')
-      .get(key) as PrescriptionRow | undefined;
+  async findByIdempotencyKey(key: string): Promise<Prescription | null> {
+    const row = await this.prescriptions.findOne(
+      { idempotencyKey: key },
+      this.client.options()
+    );
     return row ? this.hydrate(row) : null;
   }
 
-  createWithVersion(
+  async createWithVersion(
     rx: Omit<Prescription, 'versionHistory'>,
     initialVersion: PrescriptionVersionEntry,
     idempotencyKey?: string
-  ): Prescription {
-    const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO prescriptions (id, patientMuhid, title, status, version, doctorId, doctorName, doctorSpecialty, hospital, tenantId, issuedDate, followUpDate, diagnosis, clinicalNotes, medicinesJson, idempotencyKey, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        rx.id,
-        rx.patientMuhid,
-        rx.title,
-        rx.status,
-        rx.version,
-        rx.doctorId ?? '',
-        rx.doctorName,
-        rx.doctorSpecialty,
-        rx.hospital,
-        rx.tenantId,
-        rx.issuedDate,
-        rx.followUpDate,
-        rx.diagnosis,
-        rx.clinicalNotes,
-        JSON.stringify(rx.medicines),
-        idempotencyKey ?? null,
-        now,
-        now
+  ): Promise<Prescription> {
+    return this.client.transaction(async () => {
+      const now = new Date().toISOString();
+      await this.prescriptions.insertOne(
+        {
+          ...rx,
+          patientMuhid: rx.patientMuhid.toUpperCase(),
+          doctorId: rx.doctorId ?? '',
+          medicinesJson: JSON.stringify(rx.medicines),
+          idempotencyKey: idempotencyKey ?? null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        this.client.options()
       );
 
-    this.client.db
-      .prepare(
-        `INSERT INTO prescription_versions (id, prescriptionId, version, updatedAt, updatedBy, note, snapshotJson)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        `RXV-${crypto.randomUUID().slice(0, 8)}`,
-        rx.id,
-        initialVersion.version,
-        initialVersion.updatedAt,
-        initialVersion.updatedBy,
-        initialVersion.note,
-        JSON.stringify({
-          diagnosis: rx.diagnosis,
-          followUpDate: rx.followUpDate,
-          clinicalNotes: rx.clinicalNotes,
-          medicines: rx.medicines,
-        })
+      await this.versions.insertOne(
+        {
+          id: `RXV-${crypto.randomUUID().slice(0, 8)}`,
+          prescriptionId: rx.id,
+          version: initialVersion.version,
+          updatedAt: initialVersion.updatedAt,
+          updatedBy: initialVersion.updatedBy,
+          note: initialVersion.note,
+          snapshotJson: JSON.stringify({
+            diagnosis: rx.diagnosis,
+            followUpDate: rx.followUpDate,
+            clinicalNotes: rx.clinicalNotes,
+            medicines: rx.medicines,
+          }),
+        },
+        this.client.options()
       );
 
-    return this.findById(rx.id)!;
+      const created = await this.findById(rx.id);
+      if (!created) throw new Error('Failed to read created prescription.');
+      return created;
+    });
   }
 
-  appendCorrectionVersion(
+  async appendCorrectionVersion(
     prescriptionId: string,
     updates: {
       diagnosis: string;
@@ -146,43 +155,44 @@ export class PrescriptionRepository {
       nextVersion: number;
       versionEntry: PrescriptionVersionEntry;
     }
-  ): Prescription {
-    this.client.db
-      .prepare(
-        `UPDATE prescriptions
-         SET diagnosis = ?, followUpDate = ?, clinicalNotes = ?, medicinesJson = ?, version = ?, updatedAt = ?
-         WHERE id = ?`
-      )
-      .run(
-        updates.diagnosis,
-        updates.followUpDate,
-        updates.clinicalNotes,
-        JSON.stringify(updates.medicines),
-        updates.nextVersion,
-        new Date().toISOString(),
-        prescriptionId
+  ): Promise<Prescription> {
+    return this.client.transaction(async () => {
+      await this.prescriptions.updateOne(
+        { id: prescriptionId },
+        {
+          $set: {
+            diagnosis: updates.diagnosis,
+            followUpDate: updates.followUpDate,
+            clinicalNotes: updates.clinicalNotes,
+            medicinesJson: JSON.stringify(updates.medicines),
+            version: updates.nextVersion,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+        this.client.options()
       );
 
-    this.client.db
-      .prepare(
-        `INSERT INTO prescription_versions (id, prescriptionId, version, updatedAt, updatedBy, note, snapshotJson)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        `RXV-${crypto.randomUUID().slice(0, 8)}`,
-        prescriptionId,
-        updates.versionEntry.version,
-        updates.versionEntry.updatedAt,
-        updates.versionEntry.updatedBy,
-        updates.versionEntry.note,
-        JSON.stringify({
-          diagnosis: updates.diagnosis,
-          followUpDate: updates.followUpDate,
-          clinicalNotes: updates.clinicalNotes,
-          medicines: updates.medicines,
-        })
+      await this.versions.insertOne(
+        {
+          id: `RXV-${crypto.randomUUID().slice(0, 8)}`,
+          prescriptionId,
+          version: updates.versionEntry.version,
+          updatedAt: updates.versionEntry.updatedAt,
+          updatedBy: updates.versionEntry.updatedBy,
+          note: updates.versionEntry.note,
+          snapshotJson: JSON.stringify({
+            diagnosis: updates.diagnosis,
+            followUpDate: updates.followUpDate,
+            clinicalNotes: updates.clinicalNotes,
+            medicines: updates.medicines,
+          }),
+        },
+        this.client.options()
       );
 
-    return this.findById(prescriptionId)!;
+      const updated = await this.findById(prescriptionId);
+      if (!updated) throw new Error('Prescription not found after correction.');
+      return updated;
+    });
   }
 }

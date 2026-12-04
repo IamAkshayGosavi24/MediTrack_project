@@ -1,68 +1,70 @@
+import { Collection, Document } from 'mongodb';
 import { DatabaseClient } from '../config/database';
 import { AppointmentStatus } from '../constants/domain';
 import { Appointment } from '../types';
 
+interface AppointmentRow extends Document, Appointment {
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class AppointmentRepository {
-  constructor(private readonly client: DatabaseClient) {}
+  private readonly appointments: Collection<AppointmentRow>;
 
-  listByPatient(patientMuhid: string): Appointment[] {
-    return this.client.db
-      .prepare(
-        `SELECT id, patientMuhid, doctorId, doctorName, specialty, hospital, tenantId, dateDisplay, isoDate, slot, status, prescriptionId
-         FROM appointments WHERE upper(patientMuhid) = upper(?) ORDER BY createdAt DESC`
-      )
-      .all(patientMuhid) as unknown as Appointment[];
+  constructor(private readonly client: DatabaseClient) {
+    this.appointments = client.collection<AppointmentRow>('appointments');
   }
 
-  listByTenant(tenantId: string): Appointment[] {
-    return this.client.db
-      .prepare(
-        `SELECT id, patientMuhid, doctorId, doctorName, specialty, hospital, tenantId, dateDisplay, isoDate, slot, status, prescriptionId
-         FROM appointments WHERE tenantId = ? ORDER BY isoDate DESC`
+  async listByPatient(patientMuhid: string): Promise<Appointment[]> {
+    return this.appointments
+      .find(
+        { patientMuhid: patientMuhid.trim().toUpperCase() },
+        this.client.options()
       )
-      .all(tenantId) as unknown as Appointment[];
+      .sort({ createdAt: -1 })
+      .project<Appointment>({ _id: 0 })
+      .toArray();
   }
 
-  findById(id: string): Appointment | null {
-    const row = this.client.db
-      .prepare(
-        `SELECT id, patientMuhid, doctorId, doctorName, specialty, hospital, tenantId, dateDisplay, isoDate, slot, status, prescriptionId
-         FROM appointments WHERE id = ?`
-      )
-      .get(id) as Appointment | undefined;
-    return row ?? null;
+  async listByTenant(tenantId: string): Promise<Appointment[]> {
+    return this.appointments
+      .find({ tenantId }, this.client.options())
+      .sort({ isoDate: -1 })
+      .project<Appointment>({ _id: 0 })
+      .toArray();
   }
 
-  create(appt: Appointment): Appointment {
+  async findById(id: string): Promise<Appointment | null> {
+    return this.appointments.findOne(
+      { id },
+      { ...this.client.options(), projection: { _id: 0 } }
+    );
+  }
+
+  async create(appt: Appointment): Promise<Appointment> {
     const now = new Date().toISOString();
-    this.client.db
-      .prepare(
-        `INSERT INTO appointments (id, patientMuhid, doctorId, doctorName, specialty, hospital, tenantId, dateDisplay, isoDate, slot, status, prescriptionId, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        appt.id,
-        appt.patientMuhid,
-        appt.doctorId ?? null,
-        appt.doctorName,
-        appt.specialty,
-        appt.hospital,
-        appt.tenantId,
-        appt.dateDisplay,
-        appt.isoDate ?? '',
-        appt.slot ?? '',
-        appt.status,
-        appt.prescriptionId ?? null,
-        now,
-        now
-      );
+    await this.appointments.insertOne(
+      {
+        ...appt,
+        patientMuhid: appt.patientMuhid.toUpperCase(),
+        doctorId: appt.doctorId,
+        isoDate: appt.isoDate ?? '',
+        slot: appt.slot ?? '',
+        prescriptionId: appt.prescriptionId,
+        createdAt: now,
+        updatedAt: now,
+      },
+      this.client.options()
+    );
     return appt;
   }
 
-  updateStatus(id: string, status: AppointmentStatus): Appointment | null {
-    this.client.db
-      .prepare('UPDATE appointments SET status = ?, updatedAt = ? WHERE id = ?')
-      .run(status, new Date().toISOString(), id);
+  async updateStatus(id: string, status: AppointmentStatus): Promise<Appointment | null> {
+    await this.appointments.updateOne(
+      { id },
+      { $set: { status, updatedAt: new Date().toISOString() } },
+      this.client.options()
+    );
     return this.findById(id);
   }
 }

@@ -19,7 +19,7 @@ export interface RouteDeps {
     typeof import('../middlewares/auth.middleware').createAuthMiddleware
   >['requireActiveVerifiedDoctor'];
   rateLimiter: RateLimiter;
-  healthCheck: () => { db: boolean; lastWorkerTick: string | null };
+  healthCheck: () => Promise<{ db: boolean; lastWorkerTick: string | null }>;
   controllers: {
     auth: AuthController;
     patient: PatientController;
@@ -43,8 +43,8 @@ export function createApiV1Router(deps: RouteDeps): Router {
   const sosRateLimit = rateLimiter.middleware('sos', 15, 60_000);
 
   // Health
-  router.get('/health', (_req, res) => {
-    const status = deps.healthCheck();
+  router.get('/health', asyncHandler(async (_req, res) => {
+    const status = await deps.healthCheck();
     res.status(200).json({
       success: true,
       data: {
@@ -54,7 +54,7 @@ export function createApiV1Router(deps: RouteDeps): Router {
         worker: status.lastWorkerTick ? 'running' : 'idle',
       },
     });
-  });
+  }));
 
   // Auth
   router.post('/auth/login', authRateLimit, asyncHandler(controllers.auth.login));
