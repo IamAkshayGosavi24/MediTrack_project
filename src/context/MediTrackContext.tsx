@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { ApiSession, loadApiSession, meditrackApi, saveApiSession } from '../api/meditrackApi';
 import {
   AppRoute,
   Appointment,
@@ -510,6 +511,8 @@ interface MediTrackContextValue {
   setDoctorStatus: (doctorId: string, status: DoctorRosterItem['status']) => void;
   getDoctorConsentForPatient: (patientMuhid: string, tenantId?: string) => ConsentGrant | undefined;
   resetDemoData: () => void;
+  apiSession: ApiSession | null;
+  setApiSessionAndSync: (session: ApiSession | null, patientProfile?: PatientProfile | null) => Promise<void>;
 }
 
 const MediTrackContext = createContext<MediTrackContextValue | null>(null);
@@ -529,6 +532,85 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     }
     return INITIAL_STATE;
   });
+
+  const [apiSession, setApiSession] = useState<ApiSession | null>(() => loadApiSession());
+
+  const hydrateFromBackend = async (session: ApiSession, patientProfile?: PatientProfile | null) => {
+    try {
+      if (session.role === 'patient') {
+        const [meRes, recRes, rptRes, rxRes, conRes, aptRes] = await Promise.all([
+          patientProfile
+            ? Promise.resolve({ success: true, data: { patient: patientProfile } })
+            : meditrackApi.getPatientMe(session.accessToken),
+          meditrackApi.listRecords(session.accessToken),
+          meditrackApi.listReports(session.accessToken),
+          meditrackApi.listPrescriptions(session.accessToken),
+          meditrackApi.listConsents(session.accessToken),
+          meditrackApi.listAppointments(session.accessToken),
+        ]);
+        setState((prev) => ({
+          ...prev,
+          activePatientMuhid: meRes.data?.patient.muhid ?? prev.activePatientMuhid,
+          patients: meRes.data?.patient
+            ? [
+                meRes.data.patient,
+                ...prev.patients.filter((p) => p.muhid !== meRes.data!.patient.muhid),
+              ]
+            : prev.patients,
+          records: recRes.success && recRes.data ? recRes.data.records : prev.records,
+          reports: rptRes.success && rptRes.data ? rptRes.data.reports : prev.reports,
+          prescriptions: rxRes.success && rxRes.data ? rxRes.data.prescriptions : prev.prescriptions,
+          consentRequests:
+            conRes.success && conRes.data ? conRes.data.requests : prev.consentRequests,
+          consentGrants: conRes.success && conRes.data ? conRes.data.grants : prev.consentGrants,
+          appointments:
+            aptRes.success && aptRes.data ? aptRes.data.appointments : prev.appointments,
+        }));
+      } else if (session.role === 'hospital') {
+        const hospRes = await meditrackApi.getHospitalOverview(session.accessToken);
+        if (hospRes.success && hospRes.data) {
+          setState((prev) => ({
+            ...prev,
+            hospitals: [
+              hospRes.data!.hospital,
+              ...prev.hospitals.filter((h) => h.id !== hospRes.data!.hospital.id),
+            ],
+            doctors: [
+              ...hospRes.data!.doctors,
+              ...prev.doctors.filter((d) => d.tenantId !== hospRes.data!.hospital.tenantId),
+            ],
+            sosEvents: [
+              ...hospRes.data!.sosEvents,
+              ...prev.sosEvents.filter((s) => s.tenantId !== hospRes.data!.hospital.tenantId),
+            ],
+          }));
+        }
+      } else if (session.role === 'admin') {
+        const admRes = await meditrackApi.getAdminOverview(session.accessToken);
+        if (admRes.success && admRes.data) {
+          setState((prev) => ({
+            ...prev,
+            hospitals: admRes.data!.hospitals,
+            doctors: admRes.data!.doctors,
+            auditEvents: admRes.data!.auditEvents,
+          }));
+        }
+      }
+    } catch {
+      // Keep local state if backend is offline
+    }
+  };
+
+  const setApiSessionAndSync = async (
+    session: ApiSession | null,
+    patientProfile?: PatientProfile | null
+  ) => {
+    setApiSession(session);
+    saveApiSession(session);
+    if (session) {
+      await hydrateFromBackend(session, patientProfile);
+    }
+  };
 
   useEffect(() => {
     try {
@@ -632,6 +714,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const approveConsentRequest = (requestId: string) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.approveConsentRequest(apiSession.accessToken, requestId);
+    }
     setState((prev) => {
       const target = prev.consentRequests.find((r) => r.id === requestId);
       if (!target || target.status !== 'Pending') return prev;
@@ -669,6 +754,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const declineConsentRequest = (requestId: string) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.declineConsentRequest(apiSession.accessToken, requestId);
+    }
     setState((prev) => {
       const target = prev.consentRequests.find((r) => r.id === requestId);
       if (!target || target.status !== 'Pending') return prev;
@@ -692,6 +780,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const revokeConsentGrant = (grantId: string) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.revokeConsentGrant(apiSession.accessToken, grantId);
+    }
     setState((prev) => {
       const target = prev.consentGrants.find((g) => g.id === grantId);
       if (!target || target.status !== 'Active') return prev;
@@ -715,6 +806,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const revokeAllActiveGrants = () => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.revokeAllGrants(apiSession.accessToken);
+    }
     setState((prev) => {
       const activeCount = prev.consentGrants.filter(
         (g) => g.patientMuhid === prev.activePatientMuhid && g.status === 'Active'
@@ -744,6 +838,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   const grantRecordSpecificAccess: MediTrackContextValue['grantRecordSpecificAccess'] = (
     input
   ) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.grantSpecificAccess(apiSession.accessToken, input);
+    }
     setState((prev) => {
       const newGrant: ConsentGrant = {
         id: `GRANT-${Date.now()}`,
@@ -772,6 +869,14 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const requestPatientConsent: MediTrackContextValue['requestPatientConsent'] = (input) => {
+    if (apiSession?.role === 'doctor') {
+      void meditrackApi.requestPatientConsent(apiSession.accessToken, {
+        patientMuhid: input.patientMuhid,
+        windowLabel: input.windowLabel,
+        scopeLabel: input.scopeLabel,
+        allowedCategories: input.allowedCategories,
+      });
+    }
     const patientExists = state.patients.some(
       (p) => p.muhid.toUpperCase() === input.patientMuhid.trim().toUpperCase()
     );
@@ -848,6 +953,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const uploadMedicalReport: MediTrackContextValue['uploadMedicalReport'] = (input) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.uploadReport(apiSession.accessToken, input);
+    }
     const idSuffix = String(Math.floor(1000 + Math.random() * 8999));
     const reportId = `RPT-2026-${idSuffix}`;
     const recordId = `RPT-2026-${idSuffix}`;
@@ -921,6 +1029,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const bookAppointment: MediTrackContextValue['bookAppointment'] = (input) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.bookAppointment(apiSession.accessToken, input);
+    }
     const [doctorNamePart, hospitalPart] = input.doctorOption.split('·').map((s) => s.trim());
     const tenantId = hospitalPart?.includes("St. John")
       ? 'TENANT-BLR-014'
@@ -955,6 +1066,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const cancelAppointment = (appointmentId: string) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.cancelAppointment(apiSession.accessToken, appointmentId);
+    }
     setState((prev) => ({
       ...prev,
       appointments: prev.appointments.map((a) =>
@@ -966,6 +1080,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   const triggerEmergencySOS: MediTrackContextValue['triggerEmergencySOS'] = (
     receivingHospital
   ) => {
+    if (apiSession?.role === 'patient') {
+      void meditrackApi.dispatchSos(apiSession.accessToken, receivingHospital);
+    }
     const tenantId = receivingHospital.includes("St. John")
       ? 'TENANT-BLR-014'
       : receivingHospital.includes('Manipal')
@@ -1004,6 +1121,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const acknowledgeSOS = (sosId: string) => {
+    if (apiSession?.role === 'hospital') {
+      void meditrackApi.acknowledgeSos(apiSession.accessToken, sosId);
+    }
     setState((prev) => {
       const target = prev.sosEvents.find((s) => s.id === sosId);
       if (!target || target.status === 'Acknowledged') return prev;
@@ -1025,6 +1145,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const finalizePrescription: MediTrackContextValue['finalizePrescription'] = (input) => {
+    if (apiSession?.role === 'doctor') {
+      void meditrackApi.finalizePrescription(apiSession.accessToken, input);
+    }
     const rxId = `RX-2026-${Math.floor(3110 + Math.random() * 6800)}`;
     const recId = `REC-2026-${Math.floor(8900 + Math.random() * 1000)}`;
     const dateDisplay = formatDisplayDate();
@@ -1120,6 +1243,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const inviteDoctor: MediTrackContextValue['inviteDoctor'] = (input) => {
+    if (apiSession?.role === 'hospital') {
+      void meditrackApi.inviteDoctor(apiSession.accessToken, input);
+    }
     const newDoc: DoctorRosterItem = {
       id: `DOC-${Date.now()}`,
       name: input.name,
@@ -1146,6 +1272,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setHospitalStatus = (hospitalId: string, status: HospitalTenant['status']) => {
+    if (apiSession?.role === 'admin') {
+      void meditrackApi.setHospitalStatus(apiSession.accessToken, hospitalId, status);
+    }
     setState((prev) => {
       const target = prev.hospitals.find((h) => h.id === hospitalId);
       if (!target) return prev;
@@ -1165,6 +1294,9 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
   };
 
   const setDoctorStatus = (doctorId: string, status: DoctorRosterItem['status']) => {
+    if (apiSession?.role === 'admin') {
+      void meditrackApi.setDoctorStatus(apiSession.accessToken, doctorId, status);
+    }
     setState((prev) => {
       const target = prev.doctors.find((d) => d.id === doctorId);
       if (!target) return prev;
@@ -1224,6 +1356,8 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     setDoctorStatus,
     getDoctorConsentForPatient,
     resetDemoData,
+    apiSession,
+    setApiSessionAndSync,
   };
 
   return <MediTrackContext.Provider value={value}>{children}</MediTrackContext.Provider>;

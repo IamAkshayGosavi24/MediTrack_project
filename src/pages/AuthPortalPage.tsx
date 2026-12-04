@@ -1,40 +1,46 @@
 import React, { useState } from 'react';
+import { meditrackApi } from '../api/meditrackApi';
 import { useMediTrack } from '../context/MediTrackContext';
 import { AppRoute, PortalRole } from '../types/meditrack';
 import { MuhidQrSvg } from '../components/MuhidQrSvg';
 
 const ROLE_CONFIG: Record<
   PortalRole,
-  { route: AppRoute; label: string; defaultId: string; roleTitle: string }
+  { route: AppRoute; label: string; defaultId: string; demoPassword: string; roleTitle: string }
 > = {
   patient: {
     route: 'patient-timeline',
     label: 'MUHID or Registered Email',
     defaultId: 'MT-2026-048192',
+    demoPassword: 'Patient@123',
     roleTitle: 'Patient',
   },
   doctor: {
     route: 'doctor-lookup',
     label: 'Medical Registration ID / Email',
     defaultId: 'dr.kulkarni@stjohns.org',
+    demoPassword: 'Doctor@123',
     roleTitle: 'Doctor',
   },
   hospital: {
     route: 'hospital-operations',
     label: 'Tenant Admin Email',
     defaultId: 'ops@stjohns.org',
+    demoPassword: 'Hospital@123',
     roleTitle: 'Hospital',
   },
   admin: {
     route: 'admin-audit',
     label: 'Platform Operator Email',
     defaultId: 'secops@meditrack.in',
+    demoPassword: 'Admin@123',
     roleTitle: 'Admin',
   },
 };
 
 export function AuthPortalPage() {
-  const { state, navigate, registerPatient, setActivePatientMuhid } = useMediTrack();
+  const { state, navigate, registerPatient, setActivePatientMuhid, setApiSessionAndSync } =
+    useMediTrack();
   const [selectedRole, setSelectedRole] = useState<PortalRole>('patient');
   const [identifier, setIdentifier] = useState(ROLE_CONFIG.patient.defaultId);
   const [password, setPassword] = useState('••••••••••••');
@@ -65,7 +71,35 @@ export function AuthPortalPage() {
     setAuthError(null);
   };
 
-  const handleSignIn = (e: React.FormEvent) => {
+  const handleQuickPortal = async (role: PortalRole) => {
+    const cfg = ROLE_CONFIG[role];
+    try {
+      const res = await meditrackApi.login({
+        identifier: cfg.defaultId,
+        password: cfg.demoPassword,
+        role,
+        mfaCode: role !== 'patient' ? '482910' : undefined,
+      });
+      if (res.success && res.data) {
+        await setApiSessionAndSync(
+          {
+            accessToken: res.data.accessToken,
+            refreshToken: res.data.refreshToken,
+            role: res.data.user.role,
+            userId: res.data.user.id,
+            muhid: res.data.user.muhid,
+            tenantId: res.data.user.tenantId,
+          },
+          res.data.patientProfile
+        );
+      }
+    } catch {
+      // Offline fallback
+    }
+    navigate(cfg.route, role);
+  };
+
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError(null);
 
@@ -79,27 +113,92 @@ export function AuthPortalPage() {
       return;
     }
 
-    if (selectedRole === 'patient') {
-      const matched = state.patients.find(
-        (p) =>
-          p.muhid.toLowerCase() === identifier.trim().toLowerCase() ||
-          p.email.toLowerCase() === identifier.trim().toLowerCase()
+    const effectivePassword =
+      password === '••••••••••••' ? ROLE_CONFIG[selectedRole].demoPassword : password;
+
+    try {
+      const res = await meditrackApi.login({
+        identifier: identifier.trim(),
+        password: effectivePassword,
+        role: selectedRole,
+        mfaCode: selectedRole !== 'patient' ? mfaCode.trim() : undefined,
+      });
+
+      if (!res.success || !res.data) {
+        setAuthError(res.message ?? 'Authentication failed.');
+        return;
+      }
+
+      await setApiSessionAndSync(
+        {
+          accessToken: res.data.accessToken,
+          refreshToken: res.data.refreshToken,
+          role: res.data.user.role,
+          userId: res.data.user.id,
+          muhid: res.data.user.muhid,
+          tenantId: res.data.user.tenantId,
+        },
+        res.data.patientProfile
       );
-      if (matched) {
-        setActivePatientMuhid(matched.muhid);
+    } catch {
+      // Backend offline fallback: preserve standalone local demo behavior
+      if (selectedRole === 'patient') {
+        const matched = state.patients.find(
+          (p) =>
+            p.muhid.toLowerCase() === identifier.trim().toLowerCase() ||
+            p.email.toLowerCase() === identifier.trim().toLowerCase()
+        );
+        if (matched) {
+          setActivePatientMuhid(matched.muhid);
+        }
       }
     }
 
     navigate(ROLE_CONFIG[selectedRole].route, selectedRole);
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
     if (!regName.trim() || !regEmail.trim()) {
       setRegError('Full name and verified email address are required.');
       return;
     }
+
+    try {
+      const apiRes = await meditrackApi.registerPatient({
+        name: regName,
+        email: regEmail,
+        dob: regDob,
+        bloodGroup: regBlood,
+        allergies: regAllergies,
+        chronicConditions: regConditions,
+        emergencyContact: regContact,
+        abhaLinked: regAbha,
+      });
+
+      if (!apiRes.success || !apiRes.data) {
+        setRegError(apiRes.message ?? 'Registration failed.');
+        return;
+      }
+
+      await setApiSessionAndSync(
+        {
+          accessToken: apiRes.data.accessToken,
+          refreshToken: apiRes.data.refreshToken,
+          role: 'patient',
+          userId: apiRes.data.user.id,
+          muhid: apiRes.data.muhid,
+          tenantId: null,
+        },
+        apiRes.data.patient
+      );
+      setIssuedMuhid(apiRes.data.muhid);
+      return;
+    } catch {
+      // Offline fallback
+    }
+
     const res = registerPatient({
       name: regName,
       email: regEmail,
@@ -303,7 +402,7 @@ export function AuthPortalPage() {
           <div className="grid grid-cols-1 gap-gutter-sm">
             <button
               type="button"
-              onClick={() => navigate('patient-timeline', 'patient')}
+              onClick={() => void handleQuickPortal('patient')}
               className="p-gutter-md rounded bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary flex items-center justify-between gap-gutter-md transition-colors duration-state-change text-left"
             >
               <div className="flex items-center gap-gutter-md">
@@ -328,7 +427,7 @@ export function AuthPortalPage() {
 
             <button
               type="button"
-              onClick={() => navigate('doctor-lookup', 'doctor')}
+              onClick={() => void handleQuickPortal('doctor')}
               className="p-gutter-md rounded bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary flex items-center justify-between gap-gutter-md transition-colors duration-state-change text-left"
             >
               <div className="flex items-center gap-gutter-md">
@@ -353,7 +452,7 @@ export function AuthPortalPage() {
 
             <button
               type="button"
-              onClick={() => navigate('hospital-operations', 'hospital')}
+              onClick={() => void handleQuickPortal('hospital')}
               className="p-gutter-md rounded bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary flex items-center justify-between gap-gutter-md transition-colors duration-state-change text-left"
             >
               <div className="flex items-center gap-gutter-md">
@@ -378,7 +477,7 @@ export function AuthPortalPage() {
 
             <button
               type="button"
-              onClick={() => navigate('admin-audit', 'admin')}
+              onClick={() => void handleQuickPortal('admin')}
               className="p-gutter-md rounded bg-light-surface-container-lowest border border-light-outline-variant hover:border-light-primary flex items-center justify-between gap-gutter-md transition-colors duration-state-change text-left"
             >
               <div className="flex items-center gap-gutter-md">
@@ -654,11 +753,19 @@ export function AuthPortalPage() {
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setRecoveryStatus(
-                    `Signed recovery link dispatched to ${recoveryEmail}. Permanent MUHID remains unchanged.`
-                  )
-                }
+                onClick={async () => {
+                  try {
+                    const res = await meditrackApi.recoverAccount(recoveryEmail);
+                    setRecoveryStatus(
+                      res.data?.message ??
+                        `Signed recovery link dispatched to ${recoveryEmail}. Permanent MUHID remains unchanged.`
+                    );
+                  } catch {
+                    setRecoveryStatus(
+                      `Signed recovery link dispatched to ${recoveryEmail}. Permanent MUHID remains unchanged.`
+                    );
+                  }
+                }}
                 className="px-gutter-md py-gutter-xs rounded-sm bg-light-primary text-light-on-primary font-label text-label-md"
               >
                 Send Recovery Link

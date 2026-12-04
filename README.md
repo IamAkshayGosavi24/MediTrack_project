@@ -1,20 +1,57 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# MediTrack
 
-# Run and deploy your AI Studio app
+One Identity. One History. Connected Healthcare.
 
-This contains everything you need to run your app locally.
+Multi-tenant digital medical history platform built on a permanent patient identity (`MUHID`), consent-enforced cross-hospital sharing, versioned digital prescriptions, quarantine-scanned encrypted medical reports, and tamper-evident audit logging.
 
-View your app in AI Studio: https://ai.studio/apps/2f0dc059-8289-4143-b93a-b459e5ff7c7d
+## Tech Stack
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS (`src/`)
+- **Backend**: Node.js (`v26.x`), Express 4, TypeScript (`backend/src/`)
+- **Database**: `node:sqlite` (local ACID store with WAL & transactions; repository boundary designed for MongoDB Atlas)
+- **Storage**: AES-256-GCM encrypted quarantine/clean file vault (`backend/storage/`)
+- **Tests**: Node.js built-in test runner (`node --test`)
 
-## Run Locally
+## Requirements
+- Node.js `>= 22` (tested on `v26.13.1`)
 
-**Prerequisites:**  Node.js
+## Environment Setup
+1. Copy `.env.example` to `.env` and set secrets for production (`JWT_ACCESS_SECRET`, `ENCRYPTION_KEY`).
+2. Install dependencies:
+   ```bash
+   npm install
+   ```
 
+## Running Locally
+```bash
+# Start backend API server (http://localhost:4000)
+npm run dev:backend
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+# Start Vite frontend (http://localhost:3000, proxies /api -> localhost:4000)
+npm run dev
+```
+
+## Testing & Verification
+```bash
+npm run lint:backend   # TypeScript check for backend
+npm run lint           # TypeScript check for frontend
+npm run test:backend   # Unit and end-to-end integration tests
+npm run build          # Frontend production build
+```
+
+## Documentation
+All architecture, API contracts, security rules, and operational docs live in [`docs/`](file:///c:/Users/Student/Downloads/untitled/docs/CONTEXT.md):
+- [API Contract](file:///c:/Users/Student/Downloads/untitled/docs/API_CONTRACT.md)
+- [Architecture](file:///c:/Users/Student/Downloads/untitled/docs/ARCHITECTURE.md)
+- [Database Schema](file:///c:/Users/Student/Downloads/untitled/docs/DATABASE.md)
+- [Business Rules](file:///c:/Users/Student/Downloads/untitled/docs/BUSINESS_RULES.md)
+- [Security](file:///c:/Users/Student/Downloads/untitled/docs/SECURITY.md)
+- [Deployment](file:///c:/Users/Student/Downloads/untitled/docs/DEPLOYMENT.md)
+
+## Project Structure
+```text
+src/            React portals (Patient, Doctor, Hospital, Admin)
+backend/
+  src/          Express modular monolith (config, routes, controllers, services, repositories, middlewares, jobs, db)
+  tests/        Unit and integration test suites
+docs/           Persistent AI & developer context documentation
+```
