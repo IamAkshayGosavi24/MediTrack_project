@@ -4,7 +4,10 @@
 - `PORT`: Backend HTTP port (default `4000`)
 - `NODE_ENV`: `development | test | production`
 - `CORS_ORIGIN`: Allowed frontend origin (default `http://localhost:3000`)
-- `DB_PATH`: SQLite database file path (default `./backend/data/meditrack.db`, `:memory:` for tests)
+- `MONGODB_URI`: MongoDB connection string (required in production; keep it secret)
+- `MONGODB_DB`: MongoDB database name (default `meditrack`)
+- `MONGODB_TEST_URI`: Optional separate replica-set URI for backend integration tests
+- `SEED_DEMO_DATA`: Set to `true` only for a development database to insert demo fixtures
 - `STORAGE_DIR`: Encrypted file storage root (default `./backend/storage`)
 - `JWT_ACCESS_SECRET`: HMAC secret for access & download tokens (required in production)
 - `JWT_ACCESS_TTL_SECONDS`: Access token TTL (default `900` = 15m)
@@ -19,6 +22,9 @@ npm install
 npm run dev:backend   # Starts Express API + outbox worker on port 4000
 npm run dev           # Starts Vite frontend on port 3000 (proxies /api -> localhost:4000)
 ```
+Provide a local MongoDB connection in `.env`, or set `MONGODB_URI` to your Atlas
+connection string. Atlas credentials belong in the ignored `.env` file locally
+and in the hosting provider's secret environment settings in production.
 
 ## Seeded Demo Credentials (Development Only)
 - **Patient**: `MT-2026-048192` or `aarav.sharma@example.in` / `Patient@123`
@@ -31,6 +37,8 @@ npm run dev           # Starts Vite frontend on port 3000 (proxies /api -> local
 - Structured JSON logs include `timestamp`, `requestId`, `method`, `path`, `status`, `durationMs`, `userId`, `tenantId`, `role` (never PII/clinical summaries/tokens).
 
 ## Production Notes
+- Set `MONGODB_URI` and `MONGODB_DB` in the hosting provider's environment settings.
+- Use an Atlas deployment that supports transactions; the backend uses MongoDB sessions for multi-document operations.
 - Set strong random `JWT_ACCESS_SECRET` and `ENCRYPTION_KEY` via Secrets Manager.
 - Run behind TLS 1.3 + WAF + ALB (ECS Fargate / Docker container).
-- Swap local SQLite/filesystem adapters for MongoDB Atlas, Redis, S3, and SQS when provisioning cloud infra.
+- Use persistent encrypted storage for uploaded report files; MongoDB stores their metadata only.

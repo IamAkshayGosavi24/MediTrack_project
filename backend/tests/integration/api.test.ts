@@ -59,6 +59,7 @@ test('MediTrack End-to-End Integration Suite', async (t) => {
   const testDatabaseName = `meditrack_test_${crypto.randomUUID().replace(/-/g, '')}`;
   const backend: MediTrackBackend = await createApp({
     NODE_ENV: 'test',
+    MONGODB_URI: process.env.MONGODB_TEST_URI || 'mongodb://127.0.0.1:27017',
     MONGODB_DB: testDatabaseName,
     STORAGE_DIR: tmpStorage,
   });
@@ -68,6 +69,7 @@ test('MediTrack End-to-End Integration Suite', async (t) => {
   const baseUrl = `http://127.0.0.1:${port}`;
 
   t.after(async () => {
+    server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });

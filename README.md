@@ -7,7 +7,7 @@ Multi-tenant digital medical history platform built on a permanent patient ident
 ## Tech Stack
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS (`src/`)
 - **Backend**: Node.js (`v26.x`), Express 4, TypeScript (`backend/src/`)
-- **Database**: `node:sqlite` (local ACID store with WAL & transactions; repository boundary designed for MongoDB Atlas)
+- **Database**: MongoDB Atlas via the official Node.js driver, with indexed collections and transactions
 - **Storage**: AES-256-GCM encrypted quarantine/clean file vault (`backend/storage/`)
 - **Tests**: Node.js built-in test runner (`node --test`)
 
@@ -15,7 +15,7 @@ Multi-tenant digital medical history platform built on a permanent patient ident
 - Node.js `>= 22` (tested on `v26.13.1`)
 
 ## Environment Setup
-1. Copy `.env.example` to `.env` and set secrets for production (`JWT_ACCESS_SECRET`, `ENCRYPTION_KEY`).
+1. Copy `.env.example` to `.env`, set `MONGODB_URI` and `MONGODB_DB`, and configure production secrets (`JWT_ACCESS_SECRET`, `ENCRYPTION_KEY`).
 2. Install dependencies:
    ```bash
    npm install
@@ -29,6 +29,17 @@ npm run dev:backend
 # Start Vite frontend (http://localhost:3000, proxies /api -> localhost:4000)
 npm run dev
 ```
+The backend defaults to a local MongoDB server for development. Multi-document
+transactions require a replica set (Atlas provides this). For Atlas, set
+`MONGODB_URI` to the connection string from your Atlas cluster. Keep credentials
+in `.env` or your hosting provider's secret settings, never in source control.
+
+To copy an existing SQLite database into an empty MongoDB database, set
+`LEGACY_DB_PATH` if needed and run `npm run migrate:sqlite` once. The migration
+refuses to merge into collections that already contain documents.
+
+The backend integration tests use `MONGODB_TEST_URI` when set; otherwise they
+connect to local MongoDB at `mongodb://127.0.0.1:27017`.
 
 ## Testing & Verification
 ```bash

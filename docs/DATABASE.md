@@ -1,8 +1,12 @@
 # MediTrack — Database Design
 
 ## Strategy
-- **Local/Default Engine**: `node:sqlite` (`backend/data/meditrack.db`, WAL mode, foreign keys ON, ACID `BEGIN IMMEDIATE` transactions).
-- **Cloud Production Mapping**: Collection-equivalent tables with `tenantId` and `patientMuhid` compound indexes matching Architecture Sec 05 & 09.
+- **Database**: MongoDB, using the `MONGODB_DB` database (default `meditrack`) and the official Node.js driver.
+- **Collections**: Collections are created by MongoDB when documents are inserted. The backend creates its required indexes at startup.
+- **Transactions**: Multi-document writes use MongoDB sessions. Use MongoDB Atlas or a local replica set; standalone MongoDB servers do not support these transactions.
+- **Document shape**: Existing camelCase fields are retained. Fields that were JSON strings in SQLite (for example `allergiesJson` and `medicinesJson`) remain JSON strings for compatibility.
+
+The backend no longer reads `backend/data/meditrack.db`. Existing SQLite data is not automatically copied; migrate it separately before switching production traffic.
 
 ## Entities & Schemas
 

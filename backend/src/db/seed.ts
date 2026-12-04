@@ -779,6 +779,18 @@ export async function seedMongoDatabase(client: DatabaseClient): Promise<void> {
           await client.collection(name).insertMany(rows, client.options());
         }
       }
+
+      const auditRows = sqlite.prepare('SELECT seq FROM audit_logs').all() as Array<{ seq: number }>;
+      const maxAuditSequence = auditRows.reduce((max, row) => Math.max(max, row.seq), 0);
+      if (maxAuditSequence > 0) {
+        await client
+          .collection<Document & { _id: string; seq: number }>('counters')
+          .updateOne(
+            { _id: 'audit_logs' },
+            { $setOnInsert: { seq: maxAuditSequence } },
+            { ...client.options(), upsert: true }
+          );
+      }
     });
   } finally {
     sqlite.close();

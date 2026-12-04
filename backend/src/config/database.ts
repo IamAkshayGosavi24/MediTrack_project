@@ -13,14 +13,20 @@ export class DatabaseClient {
   public readonly db: Db;
 
   constructor(uri: string, databaseName: string) {
-    this.client = new MongoClient(uri);
+    this.client = new MongoClient(uri, { serverSelectionTimeoutMS: 10_000 });
     this.db = this.client.db(databaseName);
   }
 
   async connect(): Promise<void> {
-    await this.client.connect();
-    await this.ping();
-    await this.ensureIndexes();
+    try {
+      await this.client.connect();
+      await this.ping();
+      await this.assertTransactionSupport();
+      await this.ensureIndexes();
+    } catch (error) {
+      await this.client.close();
+      throw error;
+    }
   }
 
   collection<T extends Document = Document>(name: string): Collection<T> {
@@ -53,6 +59,15 @@ export class DatabaseClient {
 
   async close(): Promise<void> {
     await this.client.close();
+  }
+
+  private async assertTransactionSupport(): Promise<void> {
+    const topology = await this.db.admin().command({ hello: 1 });
+    if (!topology.setName && topology.msg !== 'isdbgrid' && !topology.serviceId) {
+      throw new Error(
+        'MongoDB transactions require a replica set or sharded cluster. Configure a local replica set or use MongoDB Atlas.'
+      );
+    }
   }
 
   private async ensureIndexes(): Promise<void> {
@@ -116,7 +131,6 @@ export class DatabaseClient {
       this.collection('audit_logs').createIndex({ seq: 1 }, { unique: true }),
       this.collection('outbox_events').createIndex({ id: 1 }, { unique: true }),
       this.collection('outbox_events').createIndex({ status: 1, createdAt: 1 }),
-      this.collection('counters').createIndex({ _id: 1 }, { unique: true }),
     ];
 
     await Promise.all(indexes);
