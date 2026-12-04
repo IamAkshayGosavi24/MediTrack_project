@@ -1,4 +1,6 @@
 import React from 'react';
+import { Prescription } from '../types/meditrack';
+import { createPrescriptionPdf } from '../utils/prescriptionPdf';
 
 export interface PreviewDoc {
   id: string;
@@ -10,6 +12,9 @@ export interface PreviewDoc {
   summary: string;
   scanStatus: string;
   muhid: string;
+  patientName?: string;
+  isPrescription?: boolean;
+  prescription?: Prescription;
 }
 
 export function DocumentPreviewModal({
@@ -22,6 +27,33 @@ export function DocumentPreviewModal({
   if (!doc) return null;
 
   const handleDownload = () => {
+    if (doc.isPrescription) {
+      const rx = doc.prescription;
+      const pdf = createPrescriptionPdf({
+        id: rx?.id ?? doc.id,
+        title: rx?.title ?? doc.title,
+        patientName: doc.patientName ?? 'Patient',
+        patientMuhid: doc.muhid,
+        doctorName: rx?.doctorName ?? doc.clinician,
+        hospital: rx?.hospital ?? doc.subtitle,
+        issuedDate: rx?.issuedDate ?? doc.subtitle,
+        verificationStatus: doc.verificationStatus,
+        diagnosis: rx?.diagnosis ?? doc.summary,
+        followUpDate: rx?.followUpDate,
+        clinicalNotes: rx?.clinicalNotes ?? doc.summary,
+        medicines: rx?.medicines ?? [],
+        version: rx?.version,
+      });
+      const blob = new Blob([pdf], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = doc.fileName.replace(/\.[^.]+$/, '') + '.pdf';
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+
     const content = [
       `MEDITRACK ENCRYPTED CLINICAL DOCUMENT`,
       `====================================`,
@@ -44,7 +76,7 @@ export function DocumentPreviewModal({
     a.href = url;
     a.download = doc.fileName.replace(/\.[^.]+$/, '') + '_summary.txt';
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (
@@ -138,7 +170,7 @@ export function DocumentPreviewModal({
             <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
               download
             </span>
-            <span>Download Summary</span>
+            <span>{doc.isPrescription ? 'Download Prescription PDF' : 'Download Summary'}</span>
           </button>
           <button
             type="button"

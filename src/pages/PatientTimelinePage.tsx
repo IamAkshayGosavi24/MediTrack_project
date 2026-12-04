@@ -81,6 +81,11 @@ export function PatientTimelinePage() {
       summary: selectedRecord.summary,
       scanStatus: selectedRecord.scanStatus,
       muhid: activePatient.muhid,
+      patientName: activePatient.name,
+      isPrescription: selectedRecord.category === 'prescription',
+      prescription: selectedRecord.prescriptionId
+        ? state.prescriptions.find((rx) => rx.id === selectedRecord.prescriptionId)
+        : undefined,
     });
   };
 
