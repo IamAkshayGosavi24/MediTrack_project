@@ -451,16 +451,6 @@ interface MediTrackContextValue {
   pendingConsentCount: number;
   navigate: (route: AppRoute, role?: PortalRole) => void;
   setActivePatientMuhid: (muhid: string) => void;
-  registerDemoPatient: (input: {
-    name: string;
-    dob: string;
-    bloodGroup: string;
-    allergies: string;
-    chronicConditions: string;
-    emergencyContact: string;
-    email: string;
-    abhaLinked: boolean;
-  }) => { ok: boolean; muhid?: string; error?: string };
   approveConsentRequest: (requestId: string) => void;
   declineConsentRequest: (requestId: string) => void;
   revokeConsentGrant: (grantId: string) => void;
@@ -649,94 +639,6 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
 
   const setActivePatientMuhid = (muhid: string) => {
     setState((prev) => ({ ...prev, activePatientMuhid: muhid }));
-  };
-
-  const registerDemoPatient: MediTrackContextValue['registerDemoPatient'] = (input) => {
-    const name = input.name.trim();
-    const email = input.email.trim();
-    const normalizedEmail = email.toLowerCase();
-    const duplicate = state.patients.find(
-      (patient) =>
-        patient.email.toLowerCase() === normalizedEmail ||
-        (patient.name.toLowerCase() === name.toLowerCase() && patient.dob === input.dob)
-    );
-
-    if (duplicate) {
-      return {
-        ok: false,
-        error: `This browser already has a matching demo identity (${duplicate.muhid}).`,
-      };
-    }
-
-    const year = new Date().getFullYear();
-    let muhid = '';
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const digits = String(crypto.getRandomValues(new Uint32Array(1))[0] % 900000 + 100000);
-      const candidate = `MT-${year}-${digits}`;
-      if (!state.patients.some((patient) => patient.muhid === candidate)) {
-        muhid = candidate;
-        break;
-      }
-    }
-
-    if (!muhid) {
-      return { ok: false, error: 'Could not allocate a demo MUHID. Please try again.' };
-    }
-
-    const initials =
-      name
-        .split(/\s+/)
-        .slice(0, 2)
-        .map((part) => part[0]?.toUpperCase() ?? '')
-        .join('') || 'MT';
-    const birthYear = Number(input.dob.slice(0, 4));
-    const age = Math.max(1, year - (Number.isNaN(birthYear) ? year - 1 : birthYear));
-    const newPatient: PatientProfile = {
-      id: `demo-pat-${crypto.randomUUID()}`,
-      muhid,
-      name,
-      initials,
-      ageGender: `${age}U`,
-      dob: input.dob,
-      bloodGroup: input.bloodGroup,
-      allergies: input.allergies
-        .split(',')
-        .map((allergy) => allergy.trim())
-        .filter(Boolean),
-      chronicConditions: input.chronicConditions.trim() || 'None Reported',
-      emergencyContact: input.emergencyContact.trim() || 'Not specified',
-      email,
-      abhaLinked: input.abhaLinked,
-    };
-    const audit: AuditEvent = {
-      id: `AUD-${crypto.randomUUID()}`,
-      timestamp: formatTimestampNow(),
-      event: 'PatientRegistered',
-      actorTenant: `${muhid} → Local Demo`,
-      outcome: 'Allowed',
-    };
-
-    const nextState = {
-      ...state,
-      patients: [newPatient, ...state.patients],
-      activePatientMuhid: muhid,
-      auditEvents: [audit, ...state.auditEvents],
-    };
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
-    } catch (error) {
-      return {
-        ok: false,
-        error:
-          error instanceof Error
-            ? `Could not save the demo identity in this browser. ${error.message}`
-            : 'Could not save the demo identity in this browser.',
-      };
-    }
-
-    setState(() => nextState);
-
-    return { ok: true, muhid };
   };
 
   const approveConsentRequest = (requestId: string) => {
@@ -1363,7 +1265,6 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     pendingConsentCount,
     navigate,
     setActivePatientMuhid,
-    registerDemoPatient,
     approveConsentRequest,
     declineConsentRequest,
     revokeConsentGrant,

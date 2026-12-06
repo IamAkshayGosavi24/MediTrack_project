@@ -124,6 +124,7 @@ export const meditrackApi = {
   registerPatient: (input: {
     name: string;
     email: string;
+    password: string;
     dob: string;
     bloodGroup: string;
     allergies: string;

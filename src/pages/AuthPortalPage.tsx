@@ -51,7 +51,6 @@ export function AuthPortalPage() {
     state,
     navigate,
     setActivePatientMuhid,
-    registerDemoPatient,
     setApiSessionAndSync,
   } = useMediTrack();
   const [selectedRole, setSelectedRole] = useState<PortalRole>('doctor');
@@ -64,6 +63,8 @@ export function AuthPortalPage() {
   const [showRegister, setShowRegister] = useState(false);
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPasswordConfirmation, setRegPasswordConfirmation] = useState('');
   const [regDob, setRegDob] = useState('1994-08-18');
   const [regBlood, setRegBlood] = useState('B+ Positive');
   const [regAllergies, setRegAllergies] = useState('');
@@ -72,7 +73,6 @@ export function AuthPortalPage() {
   const [regAbha, setRegAbha] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [issuedMuhid, setIssuedMuhid] = useState<string | null>(null);
-  const [issuedLocally, setIssuedLocally] = useState(false);
 
   // Account recovery modal
   const [showRecovery, setShowRecovery] = useState(false);
@@ -174,14 +174,25 @@ export function AuthPortalPage() {
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
-    if (!regName.trim() || !regEmail.trim() || !regDob) {
-      setRegError('Full name, email address, and date of birth are required.');
+    if (!regName.trim() || !regEmail.trim() || !regDob || !regPassword) {
+      setRegError('Full name, email, password, and date of birth are required.');
+      return;
+    }
+
+    if (regPassword.length < 8) {
+      setRegError('Password must be at least 8 characters long.');
+      return;
+    }
+
+    if (regPassword !== regPasswordConfirmation) {
+      setRegError('Passwords do not match.');
       return;
     }
 
     const registrationInput = {
       name: regName.trim(),
       email: regEmail.trim(),
+      password: regPassword,
       dob: regDob,
       bloodGroup: regBlood,
       allergies: regAllergies,
@@ -194,16 +205,6 @@ export function AuthPortalPage() {
       const apiRes = await meditrackApi.registerPatient(registrationInput);
 
       if (!apiRes.success || !apiRes.data) {
-        if (apiRes.code === 'BACKEND_UNAVAILABLE') {
-          const localResult = registerDemoPatient(registrationInput);
-          if (!localResult.ok || !localResult.muhid) {
-            setRegError(localResult.error ?? 'Could not create a local demo identity.');
-            return;
-          }
-          setIssuedLocally(true);
-          setIssuedMuhid(localResult.muhid);
-          return;
-        }
         setRegError(
           apiRes.message ?? 'Registration failed. No patient account was created.'
         );
@@ -221,7 +222,6 @@ export function AuthPortalPage() {
         },
         apiRes.data.patient
       );
-      setIssuedLocally(false);
       setIssuedMuhid(apiRes.data.muhid);
     } catch (error) {
       setRegError(
@@ -382,7 +382,6 @@ export function AuthPortalPage() {
                 type="button"
                 onClick={() => {
                   setIssuedMuhid(null);
-                  setIssuedLocally(false);
                   setRegError(null);
                   setShowRegister(true);
                 }}
@@ -520,11 +519,10 @@ export function AuthPortalPage() {
             <div className="flex items-center justify-between pb-gutter-sm border-b border-light-outline-variant">
               <div className="flex flex-col gap-gutter-xs">
                 <h2 id="register-modal-title" className="font-headline text-title-lg text-light-on-surface">
-                  Register {issuedLocally ? 'Demo ' : ''}MUHID
+                  Register Permanent MUHID
                 </h2>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  Creates a permanent identity when connected. Offline registrations are demo
-                  identities saved only in this browser.
+                  Creates your patient account and stores your permanent identity in MediTrack.
                 </p>
               </div>
               <button
@@ -542,23 +540,15 @@ export function AuthPortalPage() {
             {issuedMuhid ? (
               <div className="flex flex-col items-center gap-gutter-md py-gutter-sm">
                 <div className="p-gutter-md rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col items-center gap-gutter-sm w-full">
-                  <span className={`px-gutter-sm py-0.5 rounded-sm font-label text-label-sm ${
-                    issuedLocally
-                      ? 'bg-warning-container text-on-warning-container'
-                      : 'bg-success-container text-on-success-container'
-                  }`}>
-                    {issuedLocally
-                      ? 'Local Demo Identity · Not registered with backend'
-                      : 'Identity Verified · Duplicate Check Passed'}
+                  <span className="px-gutter-sm py-0.5 rounded-sm bg-success-container text-on-success-container font-label text-label-sm">
+                    Identity Verified · Duplicate Check Passed
                   </span>
                   <MuhidQrSvg muhid={issuedMuhid} size={128} />
                   <span className="font-mono text-mono-md text-light-primary tabular-nums">
                     {issuedMuhid}
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant text-center">
-                    {issuedLocally
-                      ? `Demo MUHID created for ${regName}. It is saved only in this browser and is not a permanent global identity.`
-                      : `Permanent MUHID issued for ${regName}. Your medical timeline is ready.`}
+                    Permanent MUHID issued for {regName}. Your medical timeline is ready.
                   </span>
                 </div>
                 <button
@@ -569,7 +559,7 @@ export function AuthPortalPage() {
                   }}
                   className="w-full px-gutter-md py-gutter-sm rounded-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg"
                 >
-                  {issuedLocally ? 'Open Demo Patient Portal' : 'Open Patient Portal'}
+                  Open Patient Portal
                 </button>
               </div>
             ) : (
@@ -596,6 +586,37 @@ export function AuthPortalPage() {
                       value={regEmail}
                       onChange={(e) => setRegEmail(e.target.value)}
                       placeholder="kavya@example.in"
+                      className="px-gutter-md py-gutter-xs rounded-sm bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-sm">
+                  <label className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-md text-light-on-surface">Password</span>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="At least 8 characters"
+                      className="px-gutter-md py-gutter-xs rounded-sm bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-gutter-xs">
+                    <span className="font-label text-label-md text-light-on-surface">
+                      Confirm Password
+                    </span>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={regPasswordConfirmation}
+                      onChange={(e) => setRegPasswordConfirmation(e.target.value)}
+                      placeholder="Re-enter your password"
                       className="px-gutter-md py-gutter-xs rounded-sm bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md"
                     />
                   </label>
