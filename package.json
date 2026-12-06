@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "lint:backend": "tsc -p backend/tsconfig.json --noEmit",
     "test:backend": "node --import tsx --test backend/tests/**/*.test.ts",
+    "seed": "node --import tsx backend/src/db/seed-cli.ts",
     "migrate:sqlite": "node --import tsx backend/src/db/migrateSqliteToMongo.ts"
   },
   "dependencies": {

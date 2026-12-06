@@ -34,6 +34,9 @@ transactions require a replica set (Atlas provides this). For Atlas, set
 `MONGODB_URI` to the connection string from your Atlas cluster. Keep credentials
 in `.env` or your hosting provider's secret settings, never in source control.
 
+To seed the demo fixtures once, run `npm run seed`. The command adds demo data
+only when the `patients` collection is empty.
+
 To copy an existing SQLite database into an empty MongoDB database, set
 `LEGACY_DB_PATH` if needed and run `npm run migrate:sqlite` once. The migration
 refuses to merge into collections that already contain documents.
