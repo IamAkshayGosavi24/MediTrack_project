@@ -495,8 +495,8 @@ interface MediTrackContextValue {
     doctorOption: string;
     date: string;
     slot: string;
-  }) => void;
-  cancelAppointment: (appointmentId: string) => void;
+  }) => Promise<void>;
+  cancelAppointment: (appointmentId: string) => Promise<void>;
   triggerEmergencySOS: (receivingHospital: string) => EmergencySOS;
   acknowledgeSOS: (sosId: string) => void;
   finalizePrescription: (input: {
@@ -1028,51 +1028,50 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const bookAppointment: MediTrackContextValue['bookAppointment'] = (input) => {
-    if (apiSession?.role === 'patient') {
-      void meditrackApi.bookAppointment(apiSession.accessToken, input);
+  const bookAppointment: MediTrackContextValue['bookAppointment'] = async (input) => {
+    if (apiSession?.role !== 'patient') {
+      throw new Error('Sign in to a registered patient account to save appointments.');
     }
-    const [doctorNamePart, hospitalPart] = input.doctorOption.split('·').map((s) => s.trim());
-    const tenantId = hospitalPart?.includes("St. John")
-      ? 'TENANT-BLR-014'
-      : hospitalPart?.includes('Manipal')
-        ? 'TENANT-BLR-003'
-        : 'TENANT-BLR-021';
 
-    const appt: Appointment = {
-      id: `APT-2026-${Math.floor(500 + Math.random() * 499)}`,
-      patientMuhid: state.activePatientMuhid,
-      doctorName: doctorNamePart || input.doctorOption,
-      specialty: input.specialty,
-      hospital: hospitalPart || 'Fortis Memorial Hospital',
-      tenantId,
-      dateDisplay: `${formatDisplayDate(input.date)}, ${input.slot}`,
-      status: 'Confirmed',
-    };
+    const response = await meditrackApi.bookAppointment(apiSession.accessToken, input);
+    if (!response.success || !response.data) {
+      throw new Error(response.message ?? 'Appointment could not be saved.');
+    }
+
+    const appointment = response.data.appointment;
 
     const audit: AuditEvent = {
       id: `AUD-${Date.now()}`,
       timestamp: formatTimestampNow(),
       event: 'AppointmentConfirmed',
-      actorTenant: `${state.activePatientMuhid} → ${tenantId}`,
+      actorTenant: `${appointment.patientMuhid} → ${appointment.tenantId}`,
       outcome: 'Allowed',
     };
 
     setState((prev) => ({
       ...prev,
-      appointments: [appt, ...prev.appointments],
+      appointments: [
+        appointment,
+        ...prev.appointments.filter((existing) => existing.id !== appointment.id),
+      ],
       auditEvents: [audit, ...prev.auditEvents],
     }));
   };
 
-  const cancelAppointment = (appointmentId: string) => {
-    if (apiSession?.role === 'patient') {
-      void meditrackApi.cancelAppointment(apiSession.accessToken, appointmentId);
+  const cancelAppointment = async (appointmentId: string) => {
+    if (apiSession?.role !== 'patient') {
+      throw new Error('Sign in to a registered patient account to update appointments.');
     }
+    const response = await meditrackApi.cancelAppointment(apiSession.accessToken, appointmentId);
+    if (!response.success || !response.data) {
+      throw new Error(response.message ?? 'Appointment could not be cancelled.');
+    }
+    const updatedAppointment = response.data.appointment;
+
     setState((prev) => ({
       ...prev,
       appointments: prev.appointments.map((a) =>
-        a.id === appointmentId ? { ...a, status: 'Cancelled' as const } : a
+        a.id === appointmentId ? updatedAppointment : a
       ),
     }));
   };

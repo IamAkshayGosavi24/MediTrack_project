@@ -17,15 +17,43 @@ export function PatientAppointmentsPage() {
   const [date, setDate] = useState('2026-12-10');
   const [slot, setSlot] = useState('11:00');
   const [bookedFeedback, setBookedFeedback] = useState(false);
+  const [appointmentError, setAppointmentError] = useState<string | null>(null);
+  const [isBooking, setIsBooking] = useState(false);
+  const [cancellingAppointmentId, setCancellingAppointmentId] = useState<string | null>(null);
 
   const patientAppointments = useMemo(
     () => state.appointments.filter((a) => a.patientMuhid === activePatient.muhid),
     [state.appointments, activePatient.muhid]
   );
 
-  const handleBook = () => {
-    bookAppointment({ specialty, doctorOption, date, slot });
-    setBookedFeedback(true);
+  const handleBook = async () => {
+    setAppointmentError(null);
+    setBookedFeedback(false);
+    setIsBooking(true);
+    try {
+      await bookAppointment({ specialty, doctorOption, date, slot });
+      setBookedFeedback(true);
+    } catch (error) {
+      setAppointmentError(
+        error instanceof Error ? error.message : 'Appointment could not be saved.'
+      );
+    } finally {
+      setIsBooking(false);
+    }
+  };
+
+  const handleCancel = async (appointmentId: string) => {
+    setAppointmentError(null);
+    setCancellingAppointmentId(appointmentId);
+    try {
+      await cancelAppointment(appointmentId);
+    } catch (error) {
+      setAppointmentError(
+        error instanceof Error ? error.message : 'Appointment could not be cancelled.'
+      );
+    } finally {
+      setCancellingAppointmentId(null);
+    }
   };
 
   return (
@@ -126,21 +154,31 @@ export function PatientAppointmentsPage() {
 
             <button
               type="button"
-              onClick={handleBook}
+              onClick={() => void handleBook()}
+              disabled={isBooking}
               className="w-full inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg transition-colors duration-state-change"
             >
               <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
                 event_available
               </span>
-              <span>Confirm Appointment</span>
+              <span>{isBooking ? 'Saving Appointment…' : 'Confirm Appointment'}</span>
             </button>
+
+            {appointmentError && (
+              <div
+                className="p-gutter-sm rounded-sm bg-light-error-container text-light-on-error-container font-body text-body-sm"
+                role="alert"
+              >
+                {appointmentError}
+              </div>
+            )}
 
             {bookedFeedback && (
               <div
                 className="p-gutter-sm rounded-sm bg-success-container text-on-success-container font-body text-body-sm"
                 role="status"
               >
-                Appointment request confirmed. Consent prompt will appear before consultation.
+                Appointment saved to your account. Consent prompt will appear before consultation.
               </div>
             )}
           </section>
@@ -198,10 +236,11 @@ export function PatientAppointmentsPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => cancelAppointment(appt.id)}
+                          onClick={() => void handleCancel(appt.id)}
+                          disabled={cancellingAppointmentId === appt.id}
                           className="px-gutter-sm py-gutter-xs rounded-sm bg-light-surface-container-low border border-light-outline-variant text-light-on-surface hover:border-light-tertiary font-label text-label-md"
                         >
-                          Cancel
+                          {cancellingAppointmentId === appt.id ? 'Cancelling…' : 'Cancel'}
                         </button>
                       </>
                     ) : appt.status === 'Completed' ? (
