@@ -451,7 +451,7 @@ interface MediTrackContextValue {
   pendingConsentCount: number;
   navigate: (route: AppRoute, role?: PortalRole) => void;
   setActivePatientMuhid: (muhid: string) => void;
-  registerPatient: (input: {
+  registerDemoPatient: (input: {
     name: string;
     dob: string;
     bloodGroup: string;
@@ -651,64 +651,90 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => ({ ...prev, activePatientMuhid: muhid }));
   };
 
-  const registerPatient: MediTrackContextValue['registerPatient'] = (input) => {
-    const normalizedEmail = input.email.trim().toLowerCase();
+  const registerDemoPatient: MediTrackContextValue['registerDemoPatient'] = (input) => {
+    const name = input.name.trim();
+    const email = input.email.trim();
+    const normalizedEmail = email.toLowerCase();
     const duplicate = state.patients.find(
-      (p) =>
-        p.email.toLowerCase() === normalizedEmail ||
-        (p.name.toLowerCase() === input.name.trim().toLowerCase() && p.dob === input.dob)
+      (patient) =>
+        patient.email.toLowerCase() === normalizedEmail ||
+        (patient.name.toLowerCase() === name.toLowerCase() && patient.dob === input.dob)
     );
+
     if (duplicate) {
       return {
         ok: false,
-        error: `Potential duplicate identity detected (${duplicate.muhid}). Identity conflicts require verified review rather than automatic merging.`,
+        error: `This browser already has a matching demo identity (${duplicate.muhid}).`,
       };
     }
 
-    const randomDigits = String(Math.floor(100000 + Math.random() * 899999));
-    const muhid = `MT-2026-${randomDigits}`;
-    const nameParts = input.name.trim().split(/\s+/);
-    const initials = nameParts
-      .slice(0, 2)
-      .map((s) => s[0]?.toUpperCase() ?? '')
-      .join('');
-    const birthYear = input.dob ? Number(input.dob.slice(0, 4)) : 1995;
-    const age = Math.max(1, 2026 - (Number.isNaN(birthYear) ? 1995 : birthYear));
+    const year = new Date().getFullYear();
+    let muhid = '';
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const digits = String(crypto.getRandomValues(new Uint32Array(1))[0] % 900000 + 100000);
+      const candidate = `MT-${year}-${digits}`;
+      if (!state.patients.some((patient) => patient.muhid === candidate)) {
+        muhid = candidate;
+        break;
+      }
+    }
 
+    if (!muhid) {
+      return { ok: false, error: 'Could not allocate a demo MUHID. Please try again.' };
+    }
+
+    const initials =
+      name
+        .split(/\s+/)
+        .slice(0, 2)
+        .map((part) => part[0]?.toUpperCase() ?? '')
+        .join('') || 'MT';
+    const birthYear = Number(input.dob.slice(0, 4));
+    const age = Math.max(1, year - (Number.isNaN(birthYear) ? year - 1 : birthYear));
     const newPatient: PatientProfile = {
-      id: `pat-${Date.now()}`,
+      id: `demo-pat-${crypto.randomUUID()}`,
       muhid,
-      name: input.name.trim(),
-      initials: initials || 'MT',
+      name,
+      initials,
       ageGender: `${age}U`,
-      dob: input.dob || '1995-01-01',
-      bloodGroup: input.bloodGroup || 'O+ Positive',
+      dob: input.dob,
+      bloodGroup: input.bloodGroup,
       allergies: input.allergies
-        ? input.allergies
-            .split(',')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : ['None Reported'],
+        .split(',')
+        .map((allergy) => allergy.trim())
+        .filter(Boolean),
       chronicConditions: input.chronicConditions.trim() || 'None Reported',
       emergencyContact: input.emergencyContact.trim() || 'Not specified',
-      email: input.email.trim(),
+      email,
       abhaLinked: input.abhaLinked,
     };
-
     const audit: AuditEvent = {
-      id: `AUD-${Date.now()}`,
+      id: `AUD-${crypto.randomUUID()}`,
       timestamp: formatTimestampNow(),
       event: 'PatientRegistered',
-      actorTenant: `${muhid} → Global Identity`,
+      actorTenant: `${muhid} → Local Demo`,
       outcome: 'Allowed',
     };
 
-    setState((prev) => ({
-      ...prev,
-      patients: [newPatient, ...prev.patients],
+    const nextState = {
+      ...state,
+      patients: [newPatient, ...state.patients],
       activePatientMuhid: muhid,
-      auditEvents: [audit, ...prev.auditEvents],
-    }));
+      auditEvents: [audit, ...state.auditEvents],
+    };
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error
+            ? `Could not save the demo identity in this browser. ${error.message}`
+            : 'Could not save the demo identity in this browser.',
+      };
+    }
+
+    setState(() => nextState);
 
     return { ok: true, muhid };
   };
@@ -1337,7 +1363,7 @@ export function MediTrackProvider({ children }: { children: React.ReactNode }) {
     pendingConsentCount,
     navigate,
     setActivePatientMuhid,
-    registerPatient,
+    registerDemoPatient,
     approveConsentRequest,
     declineConsentRequest,
     revokeConsentGrant,

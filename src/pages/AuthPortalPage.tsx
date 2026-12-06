@@ -1,4 +1,12 @@
 import React, { useState } from 'react';
+import {
+  ArrowRight,
+  Hospital,
+  ShieldCheck,
+  ShieldUser,
+  Stethoscope,
+  UserRound,
+} from 'lucide-react';
 import { meditrackApi } from '../api/meditrackApi';
 import { useMediTrack } from '../context/MediTrackContext';
 import { AppRoute, PortalRole } from '../types/meditrack';
@@ -39,10 +47,15 @@ const ROLE_CONFIG: Record<
 };
 
 export function AuthPortalPage() {
-  const { state, navigate, registerPatient, setActivePatientMuhid, setApiSessionAndSync } =
-    useMediTrack();
-  const [selectedRole, setSelectedRole] = useState<PortalRole>('patient');
-  const [identifier, setIdentifier] = useState(ROLE_CONFIG.patient.defaultId);
+  const {
+    state,
+    navigate,
+    setActivePatientMuhid,
+    registerDemoPatient,
+    setApiSessionAndSync,
+  } = useMediTrack();
+  const [selectedRole, setSelectedRole] = useState<PortalRole>('doctor');
+  const [identifier, setIdentifier] = useState(ROLE_CONFIG.doctor.defaultId);
   const [password, setPassword] = useState('••••••••••••');
   const [mfaCode, setMfaCode] = useState('482910');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -59,6 +72,7 @@ export function AuthPortalPage() {
   const [regAbha, setRegAbha] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
   const [issuedMuhid, setIssuedMuhid] = useState<string | null>(null);
+  const [issuedLocally, setIssuedLocally] = useState(false);
 
   // Account recovery modal
   const [showRecovery, setShowRecovery] = useState(false);
@@ -160,25 +174,39 @@ export function AuthPortalPage() {
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError(null);
-    if (!regName.trim() || !regEmail.trim()) {
-      setRegError('Full name and verified email address are required.');
+    if (!regName.trim() || !regEmail.trim() || !regDob) {
+      setRegError('Full name, email address, and date of birth are required.');
       return;
     }
 
+    const registrationInput = {
+      name: regName.trim(),
+      email: regEmail.trim(),
+      dob: regDob,
+      bloodGroup: regBlood,
+      allergies: regAllergies,
+      chronicConditions: regConditions,
+      emergencyContact: regContact,
+      abhaLinked: regAbha,
+    };
+
     try {
-      const apiRes = await meditrackApi.registerPatient({
-        name: regName,
-        email: regEmail,
-        dob: regDob,
-        bloodGroup: regBlood,
-        allergies: regAllergies,
-        chronicConditions: regConditions,
-        emergencyContact: regContact,
-        abhaLinked: regAbha,
-      });
+      const apiRes = await meditrackApi.registerPatient(registrationInput);
 
       if (!apiRes.success || !apiRes.data) {
-        setRegError(apiRes.message ?? 'Registration failed.');
+        if (apiRes.code === 'BACKEND_UNAVAILABLE') {
+          const localResult = registerDemoPatient(registrationInput);
+          if (!localResult.ok || !localResult.muhid) {
+            setRegError(localResult.error ?? 'Could not create a local demo identity.');
+            return;
+          }
+          setIssuedLocally(true);
+          setIssuedMuhid(localResult.muhid);
+          return;
+        }
+        setRegError(
+          apiRes.message ?? 'Registration failed. No patient account was created.'
+        );
         return;
       }
 
@@ -193,38 +221,24 @@ export function AuthPortalPage() {
         },
         apiRes.data.patient
       );
+      setIssuedLocally(false);
       setIssuedMuhid(apiRes.data.muhid);
-      return;
-    } catch {
-      // Offline fallback
+    } catch (error) {
+      setRegError(
+        error instanceof Error
+          ? `Registration could not reach the backend, so no patient account was created. ${error.message}`
+          : 'Registration could not reach the backend, so no patient account was created.'
+      );
     }
-
-    const res = registerPatient({
-      name: regName,
-      email: regEmail,
-      dob: regDob,
-      bloodGroup: regBlood,
-      allergies: regAllergies,
-      chronicConditions: regConditions,
-      emergencyContact: regContact,
-      abhaLinked: regAbha,
-    });
-    if (!res.ok) {
-      setRegError(res.error ?? 'Registration failed.');
-      return;
-    }
-    setIssuedMuhid(res.muhid ?? null);
   };
 
   return (
     <div className="min-h-screen flex flex-col justify-between p-gutter-lg bg-light-surface text-light-on-surface">
       {/* Top Brand Header */}
-      <header className="max-w-5xl w-full mx-auto flex flex-wrap items-center justify-between gap-gutter-md pb-gutter-md border-b border-light-outline-variant">
+      <header className="max-w-[1160px] w-full mx-auto flex flex-wrap items-center justify-between gap-gutter-md pb-gutter-md border-b border-light-outline-variant">
         <div className="flex items-center gap-gutter-sm">
           <div className="w-9 h-9 rounded bg-light-primary text-light-on-primary flex items-center justify-center">
-            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-              medical_information
-            </span>
+            <ShieldCheck className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="flex flex-col">
             <span className="font-headline text-title-lg text-light-on-surface">MediTrack</span>
@@ -245,7 +259,7 @@ export function AuthPortalPage() {
       </header>
 
       {/* Main Auth + Portal Selection */}
-      <main className="max-w-5xl w-full mx-auto py-gutter-xl grid grid-cols-1 lg:grid-cols-12 gap-gutter-xl items-start">
+      <main className="max-w-[1160px] w-full mx-auto py-gutter-xl grid grid-cols-1 lg:grid-cols-12 gap-gutter-xl items-start">
         {/* Left: Sign In / Registration Card */}
         <section
           aria-label="Sign In Form"
@@ -340,12 +354,7 @@ export function AuthPortalPage() {
 
             <div className="p-gutter-sm rounded-sm bg-light-surface-container-low border border-light-outline-variant flex items-center justify-between gap-gutter-sm">
               <div className="flex items-center gap-gutter-xs">
-                <span
-                  className="material-symbols-outlined text-[18px] text-light-primary"
-                  aria-hidden="true"
-                >
-                  shield_lock
-                </span>
+                <ShieldCheck className="h-[18px] w-[18px] text-light-primary" aria-hidden="true" />
                 <span className="font-body text-body-sm text-light-on-surface-variant">
                   MFA required for Doctor, Hospital, and Admin sessions
                 </span>
@@ -367,14 +376,13 @@ export function AuthPortalPage() {
                 className="flex-1 inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded-sm bg-light-primary text-light-on-primary border border-light-primary hover:bg-light-primary-container transition-colors duration-state-change whitespace-nowrap"
               >
                 <span className="font-label text-label-lg">Continue to Portal</span>
-                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
-                  arrow_forward
-                </span>
+                <ArrowRight className="h-[18px] w-[18px]" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={() => {
                   setIssuedMuhid(null);
+                  setIssuedLocally(false);
                   setRegError(null);
                   setShowRegister(true);
                 }}
@@ -407,9 +415,7 @@ export function AuthPortalPage() {
             >
               <div className="flex items-center gap-gutter-md">
                 <div className="w-10 h-10 rounded-sm bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                    person
-                  </span>
+                  <UserRound className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="flex flex-col gap-gutter-xs">
                   <span className="font-title text-title-md text-light-on-surface">
@@ -420,9 +426,7 @@ export function AuthPortalPage() {
                   </span>
                 </div>
               </div>
-              <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
-                arrow_forward
-              </span>
+              <ArrowRight className="h-[18px] w-[18px] text-light-primary" aria-hidden="true" />
             </button>
 
             <button
@@ -432,9 +436,7 @@ export function AuthPortalPage() {
             >
               <div className="flex items-center gap-gutter-md">
                 <div className="w-10 h-10 rounded-sm bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                    stethoscope
-                  </span>
+                  <Stethoscope className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="flex flex-col gap-gutter-xs">
                   <span className="font-title text-title-md text-light-on-surface">
@@ -445,9 +447,7 @@ export function AuthPortalPage() {
                   </span>
                 </div>
               </div>
-              <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
-                arrow_forward
-              </span>
+              <ArrowRight className="h-[18px] w-[18px] text-light-primary" aria-hidden="true" />
             </button>
 
             <button
@@ -457,9 +457,7 @@ export function AuthPortalPage() {
             >
               <div className="flex items-center gap-gutter-md">
                 <div className="w-10 h-10 rounded-sm bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                    local_hospital
-                  </span>
+                  <Hospital className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="flex flex-col gap-gutter-xs">
                   <span className="font-title text-title-md text-light-on-surface">
@@ -470,9 +468,7 @@ export function AuthPortalPage() {
                   </span>
                 </div>
               </div>
-              <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
-                arrow_forward
-              </span>
+              <ArrowRight className="h-[18px] w-[18px] text-light-primary" aria-hidden="true" />
             </button>
 
             <button
@@ -482,9 +478,7 @@ export function AuthPortalPage() {
             >
               <div className="flex items-center gap-gutter-md">
                 <div className="w-10 h-10 rounded-sm bg-light-secondary-container text-light-on-secondary-container flex items-center justify-center shrink-0">
-                  <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                    admin_panel_settings
-                  </span>
+                  <ShieldUser className="h-5 w-5" aria-hidden="true" />
                 </div>
                 <div className="flex flex-col gap-gutter-xs">
                   <span className="font-title text-title-md text-light-on-surface">
@@ -495,15 +489,13 @@ export function AuthPortalPage() {
                   </span>
                 </div>
               </div>
-              <span className="material-symbols-outlined text-[18px] text-light-primary" aria-hidden="true">
-                arrow_forward
-              </span>
+              <ArrowRight className="h-[18px] w-[18px] text-light-primary" aria-hidden="true" />
             </button>
           </div>
         </section>
       </main>
 
-      <footer className="max-w-5xl w-full mx-auto pt-gutter-md border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
+      <footer className="max-w-[1160px] w-full mx-auto pt-gutter-md border-t border-light-outline-variant flex flex-wrap items-center justify-between gap-gutter-sm">
         <span className="font-body text-body-sm text-light-on-surface-variant">
           MediTrack Multi-Tenant Healthcare SaaS · Encrypted &amp; Consent-Enforced
         </span>
@@ -528,10 +520,11 @@ export function AuthPortalPage() {
             <div className="flex items-center justify-between pb-gutter-sm border-b border-light-outline-variant">
               <div className="flex flex-col gap-gutter-xs">
                 <h2 id="register-modal-title" className="font-headline text-title-lg text-light-on-surface">
-                  Register Permanent MUHID
+                  Register {issuedLocally ? 'Demo ' : ''}MUHID
                 </h2>
                 <p className="font-body text-body-sm text-light-on-surface-variant">
-                  Generates a permanent global patient identity independent of hospital or Aadhaar.
+                  Creates a permanent identity when connected. Offline registrations are demo
+                  identities saved only in this browser.
                 </p>
               </div>
               <button
@@ -549,15 +542,23 @@ export function AuthPortalPage() {
             {issuedMuhid ? (
               <div className="flex flex-col items-center gap-gutter-md py-gutter-sm">
                 <div className="p-gutter-md rounded bg-light-surface-container-low border border-light-outline-variant flex flex-col items-center gap-gutter-sm w-full">
-                  <span className="px-gutter-sm py-0.5 rounded-sm bg-success-container text-on-success-container font-label text-label-sm">
-                    Identity Verified · Duplicate Check Passed
+                  <span className={`px-gutter-sm py-0.5 rounded-sm font-label text-label-sm ${
+                    issuedLocally
+                      ? 'bg-warning-container text-on-warning-container'
+                      : 'bg-success-container text-on-success-container'
+                  }`}>
+                    {issuedLocally
+                      ? 'Local Demo Identity · Not registered with backend'
+                      : 'Identity Verified · Duplicate Check Passed'}
                   </span>
                   <MuhidQrSvg muhid={issuedMuhid} size={128} />
                   <span className="font-mono text-mono-md text-light-primary tabular-nums">
                     {issuedMuhid}
                   </span>
                   <span className="font-body text-body-sm text-light-on-surface-variant text-center">
-                    Permanent MUHID issued for {regName}. Your medical timeline is ready.
+                    {issuedLocally
+                      ? `Demo MUHID created for ${regName}. It is saved only in this browser and is not a permanent global identity.`
+                      : `Permanent MUHID issued for ${regName}. Your medical timeline is ready.`}
                   </span>
                 </div>
                 <button
@@ -568,7 +569,7 @@ export function AuthPortalPage() {
                   }}
                   className="w-full px-gutter-md py-gutter-sm rounded-sm bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-lg"
                 >
-                  Open Patient Portal
+                  {issuedLocally ? 'Open Demo Patient Portal' : 'Open Patient Portal'}
                 </button>
               </div>
             ) : (
@@ -587,7 +588,7 @@ export function AuthPortalPage() {
                   </label>
                   <label className="flex flex-col gap-gutter-xs">
                     <span className="font-label text-label-md text-light-on-surface">
-                      Verified Email
+                      Email Address
                     </span>
                     <input
                       type="email"
@@ -607,6 +608,7 @@ export function AuthPortalPage() {
                     </span>
                     <input
                       type="date"
+                      required
                       value={regDob}
                       onChange={(e) => setRegDob(e.target.value)}
                       className="px-gutter-md py-gutter-xs rounded-sm bg-light-surface-container-lowest border border-light-outline-variant font-mono text-mono-md"
@@ -645,7 +647,20 @@ export function AuthPortalPage() {
 
                 <label className="flex flex-col gap-gutter-xs">
                   <span className="font-label text-label-md text-light-on-surface">
-                    Existing Conditions &amp; Emergency Contact
+                    Existing Conditions
+                  </span>
+                  <input
+                    type="text"
+                    value={regConditions}
+                    onChange={(e) => setRegConditions(e.target.value)}
+                    placeholder="e.g., Asthma"
+                    className="px-gutter-md py-gutter-xs rounded-sm bg-light-surface-container-lowest border border-light-outline-variant font-body text-body-md"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-md text-light-on-surface">
+                    Emergency Contact
                   </span>
                   <input
                     type="text"

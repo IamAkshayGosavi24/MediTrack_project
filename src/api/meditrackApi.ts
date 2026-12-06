@@ -58,21 +58,56 @@ async function apiFetch<T>(
   path: string,
   options: { method?: string; body?: unknown; token?: string } = {}
 ): Promise<ApiEnvelope<T>> {
-  const res = await fetch(path, {
-    method: options.method ?? 'GET',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
-    },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: options.method ?? 'GET',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(options.token ? { Authorization: `Bearer ${options.token}` } : {}),
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    return {
+      success: false,
+      message: 'The backend could not be reached. Start the MediTrack backend and try again.',
+      code: 'BACKEND_UNAVAILABLE',
+    };
+  }
 
   if (res.status === 204) {
     return { success: true };
   }
 
-  return (await res.json()) as ApiEnvelope<T>;
+  const text = await res.text();
+  if (!text) {
+    return {
+      success: false,
+      message: res.status >= 500
+        ? 'The backend is unavailable. Check the server and database connection.'
+        : `The server returned an empty response (${res.status}).`,
+      code: res.status >= 500 ? 'BACKEND_UNAVAILABLE' : 'EMPTY_RESPONSE',
+    };
+  }
+
+  try {
+    return JSON.parse(text) as ApiEnvelope<T>;
+  } catch {
+    if (res.status >= 500) {
+      return {
+        success: false,
+        message: 'The backend is unavailable. Check the server and database connection.',
+        code: 'BACKEND_UNAVAILABLE',
+      };
+    }
+    return {
+      success: false,
+      message: `The backend returned a non-JSON response (${res.status}). Check that the API server is running.`,
+      code: 'INVALID_BACKEND_RESPONSE',
+    };
+  }
 }
 
 export const meditrackApi = {
